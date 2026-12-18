@@ -143,7 +143,7 @@ export function mount(root, app) {
         verEl.textContent = '网页版（浏览器打开）';
         checkBtn.disabled = true;
         checkBtn.title = '自动升级只在安卓 App 里可用';
-        upMsg.textContent = '提示：安卓 App 里这里会显示版本号，并能一键检查/下载/安装 GitHub Release 的新版本。';
+        upMsg.innerHTML = '提示：安卓 App 里这里会显示版本号并一键检查/下载/安装新版本。手机还没装 App？<a class="lib-src" href="/download/FretLab.apk" download>直接下载 FretLab.apk（约 2.4MB）</a>，下载完点开安装即可。';
       }
     })();
 
