@@ -44,8 +44,8 @@ public final class LocalServer {
     private final Context appContext;
     private final AssetManager assets;
     private final UpdateListener updateListener;
-    private String versionName = "1.3";
-    private int versionCode = 4;
+    private String versionName = "1.4";
+    private int versionCode = 5;
     private ServerSocket serverSocket;
     private Thread acceptThread;
     private ExecutorService pool;
@@ -163,6 +163,8 @@ public final class LocalServer {
                 sendJson(out, 405, new JSONObject().put("ok", false).put("error", "method_not_allowed"), "GET");
             } else if (req.path.startsWith("/functions/v1/app")) {
                 handleApi(out, req);
+            } else if (req.path.startsWith("/__local/")) {
+                handleLocal(out, req);
             } else {
                 handleStatic(out, req);
             }
@@ -208,6 +210,29 @@ public final class LocalServer {
             }
         }
         return "";
+    }
+
+    /* ---------- /__local/*：App 缓存里的导入文件 ---------- */
+    private void handleLocal(OutputStream out, Req req) throws Exception {
+        if ("/__local/audio".equals(req.path)) {
+            java.io.File f = new java.io.File(appContext.getCacheDir(), "import-audio.bin");
+            if (!f.exists()) {
+                sendText(out, 404, "text/plain; charset=utf-8", "not found");
+                return;
+            }
+            byte[] data = new byte[(int) f.length()];
+            java.io.FileInputStream fis = new java.io.FileInputStream(f);
+            int off = 0;
+            while (off < data.length) {
+                int n = fis.read(data, off, data.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+            fis.close();
+            sendBytes(out, 200, "application/octet-stream", data, "no-store", "HEAD".equals(req.method));
+            return;
+        }
+        sendText(out, 404, "text/plain; charset=utf-8", "not found");
     }
 
     /* ---------- 静态文件 ---------- */

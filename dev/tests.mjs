@@ -11,6 +11,8 @@ import {
 import { DRILLS } from '../js/data.js';
 import { buildScoreTex, draftToAlphaTex, chordChartText } from '../js/atex.js';
 import { SCORES } from '../js/scores.js';
+import { LICKS, LICK_STYLES } from '../js/licks.js';
+import { THEORY_LESSONS, THEORY_STAGES } from '../js/theoryData.js';
 
 let passed = 0;
 function ok(name, fn) {
@@ -218,6 +220,41 @@ ok('built-in scores sane', () => {
   }
   const pub = SCORES.filter((s) => /公版/.test(s.artist));
   assert.ok(pub.length >= 6, 'public domain melodies');
+});
+ok('licks library sane', () => {
+  assert.ok(LICKS.length >= 20, 'licks count ' + LICKS.length);
+  const ids = new Set();
+  for (const l of LICKS) {
+    assert.ok(!ids.has(l.id), 'dup lick ' + l.id);
+    ids.add(l.id);
+    assert.ok(LICK_STYLES.includes(l.style), 'style ' + l.style);
+    assert.equal(l.type, 'notes');
+    assert.equal(l.grade, 'pitch');
+    assert.ok(l.notes.length >= 6, l.id + ' notes');
+    for (const n of l.notes) {
+      assert.ok(n.string >= 0 && n.string <= 5, l.id + ' string');
+      assert.ok(n.fret >= 0 && n.fret <= 24, l.id + ' fret');
+      assert.ok(n.beat >= 0 && n.beat < l.beats, l.id + ' beat');
+    }
+    assert.ok(l.bpmMax > l.bpmStart);
+  }
+  for (const st of LICK_STYLES) assert.ok(LICKS.some((l) => l.style === st), 'missing style ' + st);
+});
+ok('theory lessons sane', () => {
+  assert.equal(THEORY_STAGES.length, 3);
+  assert.ok(THEORY_LESSONS.length >= 12, 'theory count ' + THEORY_LESSONS.length);
+  const ids = new Set();
+  for (const l of THEORY_LESSONS) {
+    assert.ok(!ids.has(l.id), 'dup ' + l.id);
+    ids.add(l.id);
+    assert.ok(l.stage >= 1 && l.stage <= 3);
+    assert.ok(l.points.length >= 3, l.id + ' points');
+    assert.ok(l.quiz.length >= 2, l.id + ' quiz');
+    for (const q of l.quiz) {
+      assert.ok(q.a >= 0 && q.a < q.options.length, l.id + ' answer');
+      assert.ok(q.explain && q.explain.length > 4, l.id + ' explain');
+    }
+  }
 });
 
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);

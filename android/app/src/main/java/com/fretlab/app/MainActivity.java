@@ -2,15 +2,18 @@ package com.fretlab.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.MediaStore;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.ViewGroup;
@@ -27,6 +30,13 @@ import android.webkit.WebViewClient;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -38,11 +48,13 @@ public class MainActivity extends Activity {
     private static final String TAG = "FretLab";
     private static final int REQ_MIC = 101;
     private static final int REQ_FILE = 102;
+    private static final int REQ_AUDIO_PERM = 103;
 
     private WebView webView;
     private LocalServer server;
     private PermissionRequest pendingAudioRequest;
     private ValueCallback<Uri[]> filePathCallback;
+    private boolean pendingAudioPick = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -207,7 +219,7 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
     }
 
-    /** 给网页用的原生小桥：保存谱图 / 弹提示 */
+    /** 给网页用的原生小桥：保存谱图 / 弹提示 / 选本机音频 */
     public class NativeBridge {
         @JavascriptInterface
         public void saveImage(final String url) {
@@ -223,6 +235,145 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void pickAudio() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    doPickAudio();
+                }
+            });
+        }
+    }
+
+    /* ============================================================
+       本机音频选择（系统文件选择器的“最近”经常是空的，这里直接列 MediaStore 里的歌）
+       ============================================================ */
+    private static final class AudioItem {
+        String title;
+        String artist;
+        String name;
+        long durationMs;
+        Uri uri;
+    }
+
+    private void doPickAudio() {
+        String perm = Build.VERSION.SDK_INT >= 33
+                ? Manifest.permission.READ_MEDIA_AUDIO
+                : Manifest.permission.READ_EXTERNAL_STORAGE;
+        if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+            pendingAudioPick = true;
+            requestPermissions(new String[]{perm}, REQ_AUDIO_PERM);
+        } else {
+            showAudioChooser();
+        }
+    }
+
+    private void showAudioChooser() {
+        final List<AudioItem> items = new ArrayList<>();
+        try {
+            Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+            String[] proj = {
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.ARTIST,
+                    MediaStore.Audio.Media.DURATION,
+                    MediaStore.Audio.Media.DISPLAY_NAME,
+            };
+            String sel = MediaStore.Audio.Media.DURATION + " >= 3000";
+            Cursor c = getContentResolver().query(collection, proj, sel, null,
+                    MediaStore.Audio.Media.DATE_MODIFIED + " DESC");
+            if (c != null) {
+                int idCol = c.getColumnIndex(MediaStore.Audio.Media._ID);
+                int titleCol = c.getColumnIndex(MediaStore.Audio.Media.TITLE);
+                int artistCol = c.getColumnIndex(MediaStore.Audio.Media.ARTIST);
+                int durCol = c.getColumnIndex(MediaStore.Audio.Media.DURATION);
+                int nameCol = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME);
+                while (c.moveToNext() && items.size() < 120) {
+                    AudioItem it = new AudioItem();
+                    it.uri = Uri.withAppendedPath(collection, String.valueOf(c.getLong(idCol)));
+                    String title = c.getString(titleCol);
+                    String name = c.getString(nameCol);
+                    it.title = (title == null || title.trim().isEmpty()) ? (name == null ? "未命名音频" : name) : title.trim();
+                    it.artist = c.getString(artistCol) == null ? "" : c.getString(artistCol);
+                    it.name = name == null ? "audio.mp3" : name;
+                    it.durationMs = c.getLong(durCol);
+                    items.add(it);
+                }
+                c.close();
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "query audio failed", e);
+        }
+        if (items.isEmpty()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("没有找到本机音频")
+                    .setMessage("手机里还没有 mp3 / wav / m4a 等歌曲文件。\n\n可以把歌曲放进手机的「下载 / Music」文件夹后再试；或者点“选择本地音频（系统文件）”，在系统选择器左上角菜单里切到“内部存储 → Download”。注意：ncm / qmc / kgm 等加密格式无法导入。")
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        final String[] labels = new String[items.size()];
+        for (int i = 0; i < items.size(); i++) {
+            AudioItem it = items.get(i);
+            long sec = it.durationMs / 1000;
+            String dur = String.format(Locale.US, "%d:%02d", sec / 60, sec % 60);
+            String artist = (it.artist == null || it.artist.isEmpty() || "<unknown>".equals(it.artist)) ? "" : " — " + it.artist;
+            labels[i] = it.title + artist + "  [" + dur + "]";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("选择手机里的音频（" + items.size() + " 首）")
+                .setItems(labels, (dialog, which) -> importAudioItem(items.get(which)))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void importAudioItem(final AudioItem it) {
+        Toast.makeText(getApplicationContext(), "正在导入：" + it.title, Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    InputStream in = getContentResolver().openInputStream(it.uri);
+                    if (in == null) throw new Exception("打不开文件");
+                    File out = new File(getCacheDir(), "import-audio.bin");
+                    FileOutputStream fos = new FileOutputStream(out);
+                    byte[] buf = new byte[16384];
+                    long total = 0;
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        total += n;
+                        if (total > 150L * 1024 * 1024) {
+                            fos.close();
+                            in.close();
+                            out.delete();
+                            throw new Exception("文件太大（超过 150MB）");
+                        }
+                        fos.write(buf, 0, n);
+                    }
+                    fos.close();
+                    in.close();
+                    final String url = "http://127.0.0.1:" + server.getPort() + "/__local/audio";
+                    final String js = "window.__onNativeAudio && window.__onNativeAudio("
+                            + JSONObject.quote(url) + "," + JSONObject.quote(it.name) + ");";
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (webView != null) webView.evaluateJavascript(js, null);
+                        }
+                    });
+                } catch (final Exception e) {
+                    Log.e(TAG, "import audio failed", e);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(getApplicationContext(), "导入失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()), Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }, "fretlab-import-audio").start();
     }
 
     /** 下载谱图等到系统“下载”文件夹（DownloadManager 负责通知栏进度） */
@@ -288,6 +439,16 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_AUDIO_PERM) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                if (pendingAudioPick) showAudioChooser();
+            } else {
+                Toast.makeText(getApplicationContext(), "没有“音乐和音频”权限，无法列出本机歌曲；也可以点“选择本地音频”用系统文件选择器", Toast.LENGTH_LONG).show();
+            }
+            pendingAudioPick = false;
+            return;
+        }
         if (requestCode != REQ_MIC) return;
         boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
         PermissionRequest req = pendingAudioRequest;

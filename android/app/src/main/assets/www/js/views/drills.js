@@ -8,6 +8,7 @@ import {
 } from '../audio.js';
 import { detectPitch } from '../dsp.js';
 import { DRILLS, getDrill } from '../data.js';
+import { LICKS, LICK_STYLES, getLick } from '../licks.js';
 import { chordDiagramSVG } from '../fretboard.js';
 import * as store from '../store.js';
 import { clamp, esc } from '../util.js';
@@ -34,6 +35,7 @@ export function mount(root, app) {
     frameCount: 0,
     countInLeft: 0,
     liveSig: '',
+    listMode: 'basic', // 'basic' 基础练习 | 'licks' 风格乐句
   };
 
   root.innerHTML = `
@@ -41,21 +43,29 @@ export function mount(root, app) {
       <div>
         <p class="eyebrow">PLAY-ALONG</p>
         <h2>跟弹练习</h2>
-        <p class="view-sub">先听示范跟着弹；开了麦克风判定后，每个音的音高和拍子都会被检查。连续两遍达标自动提速。</p>
+        <p class="view-sub">先听示范跟着弹；开了麦克风判定后，每个音的音高和拍子都会被检查。连续两遍达标自动提速。除了基础练习，还有 20 条布鲁斯 / 摇滚 / 五声 / 放克乐句。</p>
       </div>
     </div>
     <div class="drill-layout">
-      <aside class="drill-list card" id="drList" aria-label="练习句列表"></aside>
+      <aside class="drill-list card" id="drList" aria-label="练习句列表">
+        <div class="seg-tabs" id="drListTabs">
+          <button type="button" class="seg-btn" data-list="basic">基础练习</button>
+          <button type="button" class="seg-btn" data-list="licks">风格乐句</button>
+        </div>
+        <div id="drListBody"></div>
+      </aside>
       <section class="card drill-main" id="drMain"></section>
     </div>
   `;
 
   const drList = root.querySelector('#drList');
+  const drListBody = root.querySelector('#drListBody');
+  const drListTabs = root.querySelector('#drListTabs');
   const drMain = root.querySelector('#drMain');
   const cleanups = [];
 
   function currentDrill() {
-    return getDrill(state.drillId);
+    return getDrill(state.drillId) || getLick(state.drillId);
   }
 
   function colsOf(drill) {
@@ -64,8 +74,28 @@ export function mount(root, app) {
   }
 
   function renderList() {
+    drListTabs.querySelectorAll('.seg-btn').forEach((b) => {
+      const active = b.dataset.list === state.listMode;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+    if (state.listMode === 'licks') {
+      drListBody.innerHTML = LICK_STYLES.map((st) => `
+        <div class="drill-group">
+          <span class="drill-group-label">${esc(st)}</span>
+          ${LICKS.filter((d) => d.style === st).map((d) => {
+            const stat = store.getDrillStat(d.id);
+            return `<button type="button" class="drill-item${d.id === state.drillId ? ' is-active' : ''}" data-drill="${d.id}">
+              <span class="drill-item-title">${esc(d.title)}</span>
+              <span class="drill-item-meta">${d.bpmStart} BPM 起${stat && stat.bestBpm ? ` · 最高 ${stat.bestBpm}` : ''}</span>
+            </button>`;
+          }).join('')}
+        </div>
+      `).join('');
+      return;
+    }
     const groups = ['初级', '中级', '进阶'];
-    drList.innerHTML = groups.map((g) => `
+    drListBody.innerHTML = groups.map((g) => `
       <div class="drill-group">
         <span class="drill-group-label">${g}</span>
         ${DRILLS.filter((d) => d.level === g).map((d) => {
@@ -494,6 +524,29 @@ export function mount(root, app) {
 
   /* ---------- 事件 ---------- */
   drList.addEventListener('click', (e) => {
+    const tab = e.target.closest('.seg-btn');
+    if (tab) {
+      if (tab.dataset.list === state.listMode) return;
+      if (state.playing) stopPlay();
+      state.listMode = tab.dataset.list;
+      state.display = null;
+      state.finalMsg = '';
+      // 切分组时如果当前曲目不在该组，选该组第一条
+      const inGroup = state.listMode === 'licks'
+        ? !!getLick(state.drillId)
+        : !!getDrill(state.drillId);
+      if (!inGroup) {
+        state.drillId = state.listMode === 'licks' ? LICKS[0].id : 'warmup-open';
+        state.passStreak = 0;
+        store.setSettings({ lastDrillId: state.drillId, drillListMode: state.listMode });
+        renderList();
+        renderDetail();
+      } else {
+        store.setSettings({ drillListMode: state.listMode });
+        renderList();
+      }
+      return;
+    }
     const b = e.target.closest('.drill-item');
     if (!b) return;
     if (state.playing) stopPlay();
@@ -508,7 +561,9 @@ export function mount(root, app) {
 
   /* ---------- 初始化 ---------- */
   const initialId = (app.focus && app.focus.drill) || store.getSettings().lastDrillId || 'warmup-open';
-  state.drillId = getDrill(initialId) ? initialId : 'warmup-open';
+  state.drillId = getDrill(initialId) ? initialId : (getLick(initialId) ? initialId : 'warmup-open');
+  state.listMode = getLick(state.drillId) ? 'licks' : (store.getSettings().drillListMode === 'licks' && !getDrill(state.drillId) ? 'licks' : 'basic');
+  if (getLick(state.drillId)) state.listMode = 'licks';
   renderList();
   renderDetail();
 

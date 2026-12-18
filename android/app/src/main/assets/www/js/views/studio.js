@@ -35,10 +35,11 @@ export function mount(root, app) {
     <section class="card">
       <div class="card-head"><h3>1 · 导入歌曲</h3><span class="card-sub">音频只在浏览器本地分析，不上传服务器</span></div>
       <div class="toolbar">
-        <label class="btn btn-sm file-btn">选择本地音频<input type="file" id="stFile" accept="audio/*" hidden></label>
+        <button class="btn btn-accent btn-sm" id="stPickNative" type="button" hidden>从手机音乐库选择</button>
+        <label class="btn btn-sm file-btn">选择本地音频（系统文件）<input type="file" id="stFile" accept="audio/*" hidden></label>
         <button class="btn btn-sm" id="stDemo" type="button">加载内置示范曲（Am–F–C–G ×2）</button>
-        <span class="st-file" id="stFileInfo">还没导入歌曲。支持 mp3 / wav / m4a / ogg / flac（看浏览器解码能力）。</span>
       </div>
+      <p class="hint" id="stFileInfo">还没导入歌曲。手机里选歌：点上面的“从手机音乐库选择”（首次会请求“音乐和音频”权限）。用系统选择器若打开是空的，点左上角菜单/三条线切到“内部存储 → Download”找 mp3 / wav / m4a。加密格式（ncm / qmc / kgm）不支持。</p>
     </section>
 
     <section class="card" id="stPlayer" hidden>
@@ -174,6 +175,8 @@ export function mount(root, app) {
     st.bpm = bpmHint || 96;
     $('#stBpm').value = String(st.bpm);
     $('#stFileInfo').textContent = `已加载：${title}（${fmtTimeMs(duration)}）`;
+    $('#stCur').textContent = '0:00';
+    $('#stDur').textContent = fmtTime(duration);
     $('#stPlayer').hidden = false;
     $('#stAnalyze').hidden = false;
     $('#stDictate').hidden = false;
@@ -187,11 +190,9 @@ export function mount(root, app) {
     if (autoAnalyze) runAnalysis();
   }
 
-  async function loadFile(file) {
-    if (!file) return;
+  async function loadAudioArrayBuffer(buf, title, fileName, blobUrl) {
     try {
       msg('正在解码音频…');
-      const buf = await file.arrayBuffer();
       const ctx = getCtx();
       const audioBuf = await ctx.decodeAudioData(buf.slice(0));
       const sr = audioBuf.sampleRate;
@@ -202,17 +203,43 @@ export function mount(root, app) {
         const data = audioBuf.getChannelData(ch);
         for (let i = 0; i < len; i++) mono[i] += data[i] / chCount;
       }
-      const url = URL.createObjectURL(file);
+      const url = blobUrl || URL.createObjectURL(new Blob([buf]));
       setupLoaded({
         samples: mono, sampleRate: sr, duration: len / sr,
-        title: file.name.replace(/\.[^.]+$/, ''), fileName: file.name, url,
+        title, fileName, url,
         bpmHint: 96, autoAnalyze: false,
       });
       msg('音频已加载。把 BPM 调成这首歌的速度（或先点“加载内置示范曲”试试），然后点“重新分析”。');
     } catch (err) {
-      msg('这个文件解码失败：' + (err && err.message ? err.message : '浏览器可能不支持这种音频格式') + '。换 mp3 / wav 试试。');
+      msg('这个文件解码失败：' + (err && err.message ? err.message : '浏览器可能不支持这种音频格式') + '。换 mp3 / wav / m4a 试试（ncm / qmc / kgm 等加密格式不支持）。');
     }
   }
+
+  async function loadFile(file) {
+    if (!file) return;
+    let buf;
+    try {
+      buf = await file.arrayBuffer();
+    } catch (err) {
+      msg('读取文件失败：' + (err && err.message ? err.message : err));
+      return;
+    }
+    await loadAudioArrayBuffer(buf, file.name.replace(/\.[^.]+$/, ''), file.name, URL.createObjectURL(file));
+  }
+
+  // 安卓 App 原生选歌回调：本地服务 /__local/audio 提供缓存字节
+  window.__onNativeAudio = async (url, name) => {
+    try {
+      msg('正在从手机读取音频…');
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const buf = await res.arrayBuffer();
+      const clean = (name || '本地音频').replace(/\.[^.]+$/, '');
+      await loadAudioArrayBuffer(buf, clean, name || 'audio.mp3', URL.createObjectURL(new Blob([buf], { type: 'audio/mpeg' })));
+    } catch (err) {
+      msg('导入失败：' + (err && err.message ? err.message : err));
+    }
+  };
 
   function loadDemo() {
     try {
@@ -646,6 +673,20 @@ export function mount(root, app) {
     stFile.value = '';
   });
   stDemo.addEventListener('click', loadDemo);
+  const stPickNative = $('#stPickNative');
+  if (window.FretLabNative && typeof window.FretLabNative.pickAudio === 'function') {
+    stPickNative.hidden = false;
+    stPickNative.addEventListener('click', () => {
+      msg('已打开手机音频列表：选一首歌（首次会请求“音乐和音频”权限）…');
+      try {
+        window.FretLabNative.pickAudio();
+      } catch (err) {
+        msg('打开手机音频列表失败：' + (err && err.message ? err.message : err));
+      }
+    });
+  } else {
+    stPickNative.hidden = true;
+  }
 
   /* ---------- 初始化 ---------- */
   updatePlayBtn();
@@ -662,6 +703,7 @@ export function mount(root, app) {
       audioEl.load();
       if (st.objectUrl) { try { URL.revokeObjectURL(st.objectUrl); } catch (err) { /* ignore */ } }
       window.removeEventListener('resize', onResize);
+      window.__onNativeAudio = null;
       store.stopPractice('studio');
       stopMic();
     },

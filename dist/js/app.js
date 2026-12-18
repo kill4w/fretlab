@@ -3,6 +3,7 @@ import * as store from './store.js';
 import * as practice from './views/practice.js';
 import * as drills from './views/drills.js';
 import * as scores from './views/scores.js';
+import * as jam from './views/jam.js';
 import * as studio from './views/studio.js';
 import * as finder from './views/finder.js';
 import * as lessons from './views/lessons.js';
@@ -13,6 +14,7 @@ const VIEWS = {
   practice: { label: '练习台', mod: practice },
   drills: { label: '跟弹练习', mod: drills },
   scores: { label: '曲库', mod: scores },
+  jam: { label: 'Jam 伴奏', mod: jam },
   studio: { label: '扒歌室', mod: studio },
   finder: { label: '找谱', mod: finder },
   lessons: { label: '课程', mod: lessons },

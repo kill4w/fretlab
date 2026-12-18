@@ -82,7 +82,7 @@ export function mount(root, app) {
           <div class="at-wrap" id="scAt"></div>
           <div class="pdf-wrap" id="scPdf" hidden></div>
         </div>
-        <p class="hint">谱面由开源引擎 alphaTab 渲染并播放（需保留其署名），音色来自内置 SoundFont，全部离线可用。导入的 .gp3/.gp4/.gp5/.gpx/.gp7、MusicXML、PDF 只存在本机浏览器里。</p>
+        <p class="hint">谱面由开源引擎 alphaTab 渲染并播放（需保留其署名），音色来自内置 SoundFont，全部离线可用。导入的 .gp3/.gp4/.gp5/.gpx/.gp7、MusicXML、PDF 只存在本机。若系统文件选择器打开是空的：点左上角菜单/三条线切到“内部存储 → Download”再选文件。</p>
       </section>
     </div>
   `;
