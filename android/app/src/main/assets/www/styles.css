@@ -644,6 +644,11 @@ select:hover, .text-input:hover, .textarea:hover { border-color: color-mix(in sr
 }
 #stMelody .toolbar { margin-bottom: 8px; }
 
+/* ---------- 效果器参数滑杆 ---------- */
+.tone-params { margin-top: 8px; }
+.tone-params .field input[type="range"] { width: 84px; }
+.tone-params b { min-width: 46px; display: inline-block; text-align: right; font-family: var(--font-mono); }
+
 /* ---------- 扒歌室：和弦谱 ---------- */
 .chord-chart-wrap { margin: 4px 0 12px; }
 .chord-chart {

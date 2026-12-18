@@ -6,7 +6,7 @@ import {
 import {
   resumeAudio, pluckFret, strumFrets, click, enableMic, isMicOn, readMicFrameDecimated,
   getMicRms, getMicSampleRate, stopMic, stopMonitor, isMonitoring, startMonitor, getMonitorPreset,
-  setMonitorVolume, getMonitorVolume, TONE_PRESETS,
+  setMonitorVolume, getMonitorVolume, TONE_PRESETS, getMonitorParams, setMonitorParams,
   listInputDevices, setInputDeviceId, getInputDeviceId, startPcmRecording, stopPcmRecording, isPcmRecording,
 } from '../audio.js';
 import { detectPitch, wavEncode } from '../dsp.js';
@@ -24,7 +24,7 @@ export function mount(root, app) {
       <div>
         <p class="eyebrow">PRACTICE DECK</p>
         <h2>练习台</h2>
-        <p class="view-sub">指板地图、调音器、节拍器、和弦库和迷你音色都在这页，打开就能练。</p>
+        <p class="view-sub">指板地图、调音器、节拍器、和弦库、效果器 / 音箱模拟和录音机都在这页，打开就能练。</p>
       </div>
     </div>
 
@@ -110,7 +110,7 @@ export function mount(root, app) {
       </section>
 
       <section class="card span-2" id="tool-tone">
-        <div class="card-head"><h3>迷你音色</h3><span class="card-sub">对着麦克风弹（或吉他声卡输入），浏览器里实时加效果</span></div>
+        <div class="card-head"><h3>效果器 / 音箱模拟</h3><span class="card-sub">对着麦克风弹（或用 USB 吉他声卡输入），实时过：增益失真 → 三段均衡 → 箱体模拟 → 延迟；开监听时录音机录到的就是加有效果的声音</span></div>
         <div class="tone-row">
           <div class="preset-chips" id="tonePresets"></div>
           <button class="btn btn-accent" id="toneToggle" type="button">开启监听</button>
@@ -122,7 +122,14 @@ export function mount(root, app) {
           </label>
           <div class="vumeter" title="麦克风输入电平"><i id="toneMeter"></i></div>
         </div>
-        <p class="hint warn" id="toneMsg">请戴耳机再开启监听，外放会啸叫。浏览器实时处理有几十毫秒延迟，练习够用，不适合专业录音。想接吉他当效果器：用 USB 声卡 / 吉他音频接口（Type-C）连手机，然后在“输入设备”里选它——蓝牙耳麦/音箱不适合当实时输入（延迟高，且手机收不到吉他的蓝牙音频）。</p>
+        <div class="toolbar tone-params">
+          <label class="field">增益 <input type="range" id="fxDrive" min="0" max="100" step="1"><b id="fxDriveVal">–</b></label>
+          <label class="field">低音 <input type="range" id="fxBass" min="-9" max="9" step="1"><b id="fxBassVal">–</b></label>
+          <label class="field">中音 <input type="range" id="fxMid" min="-9" max="9" step="1"><b id="fxMidVal">–</b></label>
+          <label class="field">高音 <input type="range" id="fxTreble" min="-9" max="9" step="1"><b id="fxTrebleVal">–</b></label>
+          <label class="field">延迟 <input type="range" id="fxDelay" min="0" max="60" step="1"><b id="fxDelayVal">–</b></label>
+        </div>
+        <p class="hint warn" id="toneMsg">请戴耳机再开启监听，外放会啸叫。浏览器实时处理有几十毫秒延迟，练习够用，不适合专业录音。想接吉他当效果器：用 USB 声卡 / 吉他音频接口（Type-C）连手机，然后在“输入设备”里选它——蓝牙耳麦/音箱不适合当实时输入（延迟高，且手机收不到吉他的蓝牙音频）。选好预设后可以再拧增益 / 均衡 / 延迟，调成自己的音色；开着监听去“录音机”录音，录到的就是加有效果的湿声。</p>
       </section>
 
       <section class="card span-2" id="tool-recorder">
@@ -584,6 +591,38 @@ export function mount(root, app) {
   tonePresets.innerHTML = TONE_PRESETS.map((p) => `<button type="button" class="preset-chip${p.id === tonePreset ? ' is-active' : ''}" data-tone="${p.id}" title="${esc(p.hint)}">${esc(p.name)}</button>`).join('');
   toneVol.value = String(Math.round(getMonitorVolume() * 100));
 
+  // 效果器参数滑杆（与 audio.js 里的 fxParams 同步）
+  const fxDrive = $('#fxDrive');
+  const fxBass = $('#fxBass');
+  const fxMid = $('#fxMid');
+  const fxTreble = $('#fxTreble');
+  const fxDelay = $('#fxDelay');
+  const fxDriveVal = $('#fxDriveVal');
+  const fxBassVal = $('#fxBassVal');
+  const fxMidVal = $('#fxMidVal');
+  const fxTrebleVal = $('#fxTrebleVal');
+  const fxDelayVal = $('#fxDelayVal');
+  const fmtDb = (v) => (v > 0 ? '+' : '') + v + 'dB';
+  function syncFxUi() {
+    const p = getMonitorParams();
+    fxDrive.value = String(Math.round(p.drive * 100));
+    fxDriveVal.textContent = String(Math.round(p.drive * 100));
+    fxBass.value = String(p.bass);
+    fxBassVal.textContent = fmtDb(p.bass);
+    fxMid.value = String(p.mid);
+    fxMidVal.textContent = fmtDb(p.mid);
+    fxTreble.value = String(p.treble);
+    fxTrebleVal.textContent = fmtDb(p.treble);
+    fxDelay.value = String(p.delay);
+    fxDelayVal.textContent = String(p.delay);
+  }
+  syncFxUi();
+  on(fxDrive, 'input', () => { setMonitorParams({ drive: Number(fxDrive.value) / 100 }); fxDriveVal.textContent = fxDrive.value; });
+  on(fxBass, 'input', () => { setMonitorParams({ bass: Number(fxBass.value) }); fxBassVal.textContent = fmtDb(Number(fxBass.value)); });
+  on(fxMid, 'input', () => { setMonitorParams({ mid: Number(fxMid.value) }); fxMidVal.textContent = fmtDb(Number(fxMid.value)); });
+  on(fxTreble, 'input', () => { setMonitorParams({ treble: Number(fxTreble.value) }); fxTrebleVal.textContent = fmtDb(Number(fxTreble.value)); });
+  on(fxDelay, 'input', () => { setMonitorParams({ delay: Number(fxDelay.value) }); fxDelayVal.textContent = fxDelay.value; });
+
   async function toggleMonitor(forceOn) {
     try {
       if (isMonitoring() && forceOn !== true) {
@@ -599,7 +638,8 @@ export function mount(root, app) {
       toneToggle.textContent = '关闭监听';
       toneToggle.classList.add('is-on');
       const p = TONE_PRESETS.find((x) => x.id === tonePreset);
-      toneMsg.textContent = `正在监听：${p.name}（${p.hint}）。戴耳机练，别外放。`;
+      toneMsg.textContent = `正在监听：${p.name}（${p.hint}）。戴耳机练，别外放；下面的增益 / 均衡 / 延迟可以继续拧。`;
+      syncFxUi();
       if (!meterRaf) meterTick();
     } catch (err) {
       toneToggle.disabled = false;
@@ -626,7 +666,9 @@ export function mount(root, app) {
         toneMsg.textContent = `正在监听：${p.name}（${p.hint}）。戴耳机练，别外放。`;
       });
     } else {
-      toneMsg.textContent = `${p.name}：${p.hint}。点“开启监听”后戴耳机听。`;
+      setMonitorParams({ drive: p.drive, bass: p.bass, mid: p.mid, treble: p.treble, delay: p.delay });
+      syncFxUi();
+      toneMsg.textContent = `${p.name}：${p.hint}。点“开启监听”后戴耳机听，下面的增益 / 均衡 / 延迟可再调。`;
     }
   });
   on(toneToggle, 'click', () => toggleMonitor(false));

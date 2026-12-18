@@ -44,8 +44,8 @@ public final class LocalServer {
     private final Context appContext;
     private final AssetManager assets;
     private final UpdateListener updateListener;
-    private String versionName = "1.5";
-    private int versionCode = 6;
+    private String versionName = "1.6";
+    private int versionCode = 7;
     private ServerSocket serverSocket;
     private Thread acceptThread;
     private ExecutorService pool;

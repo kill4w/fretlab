@@ -262,7 +262,7 @@ function abortPcmRecording() {
   try { r.proc.onaudioprocess = null; r.srcNode.disconnect(r.proc); r.proc.disconnect(); r.silent.disconnect(); } catch (err) { /* ignore */ }
 }
 
-/* ---------- 迷你效果器（实时监听，务必戴耳机） ---------- */
+/* ---------- 效果器 / 音箱模拟（实时监听，务必戴耳机） ---------- */
 let monitor = null;
 let monitorVolume = 0.55;
 
@@ -277,11 +277,71 @@ function makeDistCurve(amount) {
   return curve;
 }
 
+// 预设：drive 0~1 增益；bass/mid/treble 为 ±9dB；delay 0~60 延迟混入量
 export const TONE_PRESETS = [
-  { id: 'clean', name: 'Clean', hint: '清音：干净通透，练和弦分解/分解和弦' },
-  { id: 'rock', name: 'Rock', hint: '过载失真：经典摇滚失真，适合强力和弦/旋律' },
-  { id: 'metal', name: 'Metal', hint: '高增益失真：更冲更紧，注意护弦' },
+  { id: 'clean', name: 'Clean', hint: '清音：干净通透 + 一点箱体味，练分解和弦', drive: 0.22, bass: -1, mid: 1, treble: 2, delay: 8 },
+  { id: 'crunch', name: 'Crunch', hint: '过载：轻破音，布鲁斯 / 流行摇滚节奏', drive: 0.48, bass: 1, mid: 2, treble: 0, delay: 0 },
+  { id: 'rock', name: 'Rock', hint: '失真：经典摇滚失真，适合强力和弦 / 旋律', drive: 0.7, bass: 2, mid: 3, treble: 1, delay: 4 },
+  { id: 'metal', name: 'Metal', hint: '重型：高增益、低频收紧，注意护弦', drive: 0.9, bass: 4, mid: -3, treble: 2, delay: 0 },
+  { id: 'lead', name: 'Lead', hint: '主音：高增益 + 延迟，适合 solo', drive: 0.78, bass: 1, mid: 4, treble: 2, delay: 34 },
 ];
+
+const fxParams = { drive: 0.22, bass: -1, mid: 1, treble: 2, delay: 8 };
+
+export function getMonitorParams() {
+  return { ...fxParams };
+}
+
+export function setMonitorParams(p = {}) {
+  if (p.drive != null) fxParams.drive = Math.max(0, Math.min(1, p.drive));
+  if (p.bass != null) fxParams.bass = Math.max(-9, Math.min(9, p.bass));
+  if (p.mid != null) fxParams.mid = Math.max(-9, Math.min(9, p.mid));
+  if (p.treble != null) fxParams.treble = Math.max(-9, Math.min(9, p.treble));
+  if (p.delay != null) fxParams.delay = Math.max(0, Math.min(60, p.delay));
+  if (monitor) applyMonitorParams();
+}
+
+function applyMonitorParams() {
+  if (!monitor) return;
+  const n = monitor.nodes;
+  const drive = fxParams.drive;
+  n.pre.gain.value = 0.7 + drive * 3.4;
+  n.shaper.curve = makeDistCurve(1 + drive * 15);
+  n.bass.gain.value = fxParams.bass;
+  n.mid.gain.value = fxParams.mid;
+  n.treble.gain.value = fxParams.treble;
+  const wet = fxParams.delay / 100; // 0~0.6
+  n.delayWet.gain.value = wet;
+  n.delayDry.gain.value = 1 - wet * 0.35;
+  n.out.gain.value = monitorVolume;
+}
+
+// 合成一个 60ms 的“吉他喇叭箱体”脉冲响应：带通噪声 + 指数衰减，用卷积给失真声音染色
+let cabIrCache = null;
+function getCabIr(c) {
+  if (cabIrCache && cabIrCache.sampleRate === c.sampleRate) return cabIrCache;
+  const sr = c.sampleRate;
+  const len = Math.floor(sr * 0.06);
+  const buf = c.createBuffer(1, len, sr);
+  const d = buf.getChannelData(0);
+  const aLp = Math.exp(-2 * Math.PI * 4300 / sr);
+  const aHp = Math.exp(-2 * Math.PI * 110 / sr);
+  let lp = 0;
+  let hp = 0;
+  let peak = 0;
+  for (let i = 0; i < len; i++) {
+    const w = Math.random() * 2 - 1;
+    lp = lp * aLp + w * (1 - aLp);       // 低通 4.3k
+    hp = hp * aHp + lp * (1 - aHp);      // 跟踪低频
+    const band = lp - hp;                // 带通 110Hz~4.3kHz
+    const env = Math.exp(-(i / sr) * 62) * Math.min(1, i / (sr * 0.0015));
+    d[i] = band * env;
+    if (Math.abs(d[i]) > peak) peak = Math.abs(d[i]);
+  }
+  if (peak > 0) for (let i = 0; i < len; i++) d[i] *= 0.9 / peak;
+  cabIrCache = buf;
+  return buf;
+}
 
 export function isMonitoring() {
   return !!monitor;
@@ -304,51 +364,72 @@ export async function startMonitor(presetId) {
   await enableMic();
   stopMonitor();
   const c = getCtx();
+  const preset = TONE_PRESETS.find((p) => p.id === presetId) || TONE_PRESETS[0];
+  // 切预设时参数回到该预设的“甜点值”
+  fxParams.drive = preset.drive;
+  fxParams.bass = preset.bass;
+  fxParams.mid = preset.mid;
+  fxParams.treble = preset.treble;
+  fxParams.delay = preset.delay;
+
   const pre = c.createGain();
   const hp = c.createBiquadFilter();
   hp.type = 'highpass';
-  hp.frequency.value = 85;
-  const nodes = [pre, hp];
+  hp.frequency.value = 80;
+  const shaper = c.createWaveShaper();
+  shaper.oversample = '4x';
+  const bass = c.createBiquadFilter();
+  bass.type = 'lowshelf';
+  bass.frequency.value = 120;
+  const mid = c.createBiquadFilter();
+  mid.type = 'peaking';
+  mid.frequency.value = 850;
+  mid.Q.value = 0.9;
+  const treble = c.createBiquadFilter();
+  treble.type = 'highshelf';
+  treble.frequency.value = 3200;
+  const cab = c.createConvolver();
+  cab.normalize = true;
+  cab.buffer = getCabIr(c);
+  const cabTrim = c.createGain();
+  cabTrim.gain.value = 1.7;
+  const delayDry = c.createGain();
+  const delayNode = c.createDelay(1.0);
+  delayNode.delayTime.value = 0.33;
+  const delayFb = c.createGain();
+  delayFb.gain.value = 0.26;
+  const delayWet = c.createGain();
+  const sum = c.createGain();
+  const out = c.createGain();
+
   micSource.connect(pre);
   pre.connect(hp);
-  let last = hp;
-
-  if (presetId === 'rock' || presetId === 'metal') {
-    pre.gain.value = presetId === 'rock' ? 1.7 : 2.3;
-    const shaper = c.createWaveShaper();
-    shaper.curve = makeDistCurve(presetId === 'rock' ? 4 : 12);
-    shaper.oversample = '2x';
-    last.connect(shaper);
-    last = shaper;
-    const mid = c.createBiquadFilter();
-    mid.type = 'peaking';
-    mid.frequency.value = presetId === 'rock' ? 1500 : 850;
-    mid.Q.value = 0.9;
-    mid.gain.value = presetId === 'rock' ? 3 : -4;
-    last.connect(mid);
-    last = mid;
-    const lp = c.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.value = presetId === 'rock' ? 3900 : 3100;
-    last.connect(lp);
-    last = lp;
-    nodes.push(shaper, mid, lp);
-  } else {
-    pre.gain.value = 1.25;
-    const lp = c.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.value = 5600;
-    last.connect(lp);
-    last = lp;
-    nodes.push(lp);
-  }
-
-  const out = c.createGain();
-  out.gain.value = monitorVolume;
-  last.connect(out);
+  hp.connect(shaper);
+  shaper.connect(bass);
+  bass.connect(mid);
+  mid.connect(treble);
+  treble.connect(cab);
+  cab.connect(cabTrim);
+  cabTrim.connect(delayDry);
+  delayDry.connect(sum);
+  cabTrim.connect(delayNode);
+  delayNode.connect(delayFb);
+  delayFb.connect(delayNode);
+  delayNode.connect(delayWet);
+  delayWet.connect(sum);
+  sum.connect(out);
   out.connect(master);
-  nodes.push(out);
-  monitor = { preset: presetId, input: pre, chain: nodes, out };
+
+  const chain = [pre, hp, shaper, bass, mid, treble, cab, cabTrim, delayDry, delayNode, delayFb, delayWet, sum, out];
+  monitor = {
+    preset: preset.id,
+    input: pre,
+    out,
+    chain,
+    nodes: { pre, hp, shaper, bass, mid, treble, cab, cabTrim, delayDry, delayNode, delayFb, delayWet, sum, out },
+  };
+  applyMonitorParams();
+  monitor.preset = preset.id;
 }
 
 export function stopMonitor() {

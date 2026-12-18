@@ -10,6 +10,7 @@ import {
   transcribeMelody, melodyToTabEvents,
 } from '../js/dsp.js';
 import { buildImagePdf, quantizeNotesToBeats } from '../js/sheet.js';
+import { resampleLinear, postProcessBpNotes, polyToTabEvents, bpNotesToTab, BP_SAMPLE_RATE } from '../js/aiTranscribe.js';
 import { DRILLS } from '../js/data.js';
 import { buildScoreTex, draftToAlphaTex, chordChartText } from '../js/atex.js';
 import { SCORES } from '../js/scores.js';
@@ -326,6 +327,63 @@ ok('sheet: quantizeNotesToBeats & buildImagePdf structure', () => {
   // 图片字节原样嵌入
   const bin = Buffer.from(pdf).toString('latin1');
   assert.ok(bin.includes(String.fromCharCode(...fakeJpeg)), 'jpeg embedded verbatim');
+});
+ok('aiTranscribe: resampleLinear', () => {
+  const sr = 44100;
+  const buf = new Float32Array(sr);
+  for (let i = 0; i < sr; i++) buf[i] = Math.sin((2 * Math.PI * 220 * i) / sr);
+  const out = resampleLinear(buf, sr, BP_SAMPLE_RATE, 0, 1);
+  assert.ok(Math.abs(out.length - BP_SAMPLE_RATE) <= 1, 'len ' + out.length);
+  // 220Hz 在 22050 采样率下仍是 220Hz：看第 0.5 秒附近应接近 0（sin(2π*220*0.5)=sin(220π)=0）
+  assert.ok(Math.abs(out[Math.floor(BP_SAMPLE_RATE * 0.5)]) < 0.05, 'value at 0.5s');
+  // 区间重采样
+  const half = resampleLinear(buf, sr, BP_SAMPLE_RATE, 0.25, 0.75);
+  assert.ok(Math.abs(half.length - BP_SAMPLE_RATE * 0.5) <= 2, 'half len ' + half.length);
+  assert.equal(resampleLinear(buf, sr, BP_SAMPLE_RATE, 2, 3).length, 0);
+});
+ok('aiTranscribe: postProcessBpNotes cleans fragments & octave ghosts', () => {
+  const raw = [
+    // 真实旋律：E4 G4 A4，振幅高
+    { startTimeSeconds: 0.0, durationSeconds: 0.5, pitchMidi: 64, amplitude: 0.78 },
+    { startTimeSeconds: 0.5, durationSeconds: 0.05, pitchMidi: 64, amplitude: 0.2 },   // 碎片（低振幅）
+    { startTimeSeconds: 0.55, durationSeconds: 0.5, pitchMidi: 64, amplitude: 0.7 },  // 同音碎片（间隔小 → 合并）
+    { startTimeSeconds: 0.0, durationSeconds: 0.2, pitchMidi: 76, amplitude: 0.3 },   // E5 泛音鬼音（弱，与 E4 重叠）
+    { startTimeSeconds: 0.5, durationSeconds: 0.5, pitchMidi: 67, amplitude: 0.74 },
+    { startTimeSeconds: 1.0, durationSeconds: 0.5, pitchMidi: 69, amplitude: 0.84 },
+    { startTimeSeconds: 1.0, durationSeconds: 0.3, pitchMidi: 100, amplitude: 0.4 },  // 超出吉他音域
+  ];
+  const cleaned = postProcessBpNotes(raw);
+  assert.deepEqual(cleaned.map((n) => n.midi), [64, 67, 69]);
+  assert.ok(cleaned[0].dur > 0.9, 'merged E4 dur ' + cleaned[0].dur);
+  assert.ok(cleaned[2].t === 1.0);
+  // offset 应用
+  const off = postProcessBpNotes(raw, { offset: 2.0 });
+  assert.ok(Math.abs(off[0].t - 2.0) < 1e-9);
+});
+ok('aiTranscribe: polyToTabEvents melody + Am chord shape', () => {
+  // 单音旋律 → 高音 e 弦 0 3 5 7
+  const mel = [64, 67, 69, 71].map((midi, i) => ({ t: i * 0.5, dur: 0.4, midi, amp: 0.8 }));
+  const ev = polyToTabEvents(mel);
+  assert.deepEqual(ev.map((e) => e.string + ':' + e.fret), ['5:0', '5:3', '5:5', '5:7']);
+  // Am 和弦（45 52 57 60 64 同时）→ 标准 x02210 指型
+  const am = [45, 52, 57, 60, 64].map((midi) => ({ t: 0, dur: 0.9, midi, amp: 0.7 }));
+  const chord = polyToTabEvents(am);
+  assert.equal(chord.length, 5);
+  const byString = {};
+  for (const e of chord) byString[e.string] = e.fret;
+  assert.deepEqual(byString, { 1: 0, 2: 2, 3: 2, 4: 1, 5: 0 });
+  assert.ok(chord.every((e) => e.t === 0), 'chord notes snap to same onset');
+  // 起音分组：间隔 0.05s 内算同一组，>0.07s 分开
+  const g = polyToTabEvents([
+    { t: 0, dur: 0.3, midi: 64, amp: 0.8 },
+    { t: 0.04, dur: 0.3, midi: 67, amp: 0.8 },
+    { t: 0.5, dur: 0.3, midi: 69, amp: 0.8 },
+  ]);
+  assert.equal(g.filter((e) => e.t === 0).length, 2);
+  const b = bpNotesToTab([{ startTimeSeconds: 0, durationSeconds: 0.5, pitchMidi: 64, amplitude: 0.8 }]);
+  assert.equal(b.notes.length, 1);
+  assert.equal(b.tabEvents[0].string, 5);
+  assert.equal(b.tabEvents[0].fret, 0);
 });
 ok('theory lessons sane', () => {
   assert.equal(THEORY_STAGES.length, 3);
