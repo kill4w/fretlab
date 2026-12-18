@@ -536,7 +536,8 @@ public final class Crawler {
        App 内升级：读 GitHub 最新 Release + 下载 APK
        ============================================================ */
     private static boolean isGithubDownloadHost(String h) {
-        return "github.com".equals(h) || h.endsWith(".github.com") || h.endsWith(".githubusercontent.com");
+        return "github.com".equals(h) || h.endsWith(".github.com") || h.endsWith(".githubusercontent.com")
+                || "gh-proxy.com".equals(h) || h.endsWith(".gh-proxy.com");
     }
 
     public static JSONObject checkGithubUpdate(String owner, String repo, String currentVersion) throws Exception {
@@ -596,8 +597,38 @@ public final class Crawler {
         return out;
     }
 
-    /** 下载新版 APK 到缓存目录；只允许从 GitHub 域名下载（含跳转后的域名检查） */
+    /** 下载新版 APK：先直连 GitHub；网络不通时（如国内直连 github.com 失败）自动改走 gh-proxy 中继 */
     public static long downloadUpdateApk(String url, java.io.File dest) throws Exception {
+        if (url == null || !url.toLowerCase(Locale.ROOT).startsWith("https://")) {
+            throw new CrawlerError("invalid_update_url", 400, "更新地址必须是 https");
+        }
+        String h0 = hostOf(url);
+        if (h0.isEmpty() || !(("github.com".equals(h0) || h0.endsWith(".github.com") || h0.endsWith(".githubusercontent.com")))) {
+            throw new CrawlerError("invalid_update_url", 400, "只允许从 GitHub 下载更新");
+        }
+        Exception lastErr = null;
+        String[] candidates = {url, "https://gh-proxy.com/" + url};
+        for (String cand : candidates) {
+            try {
+                long size = downloadOnce(cand, dest);
+                java.io.RandomAccessFile raf = new java.io.RandomAccessFile(dest, "r");
+                byte[] head = new byte[2];
+                raf.readFully(head);
+                raf.close();
+                if (head[0] != 'P' || head[1] != 'K') {
+                    dest.delete();
+                    throw new Exception("下载的文件不是有效的 APK");
+                }
+                return size;
+            } catch (Exception e) {
+                lastErr = e;
+            }
+        }
+        throw lastErr != null ? lastErr : new Exception("下载失败");
+    }
+
+    /** 下载新版 APK 到缓存目录；只允许从 GitHub / 中继域名下载（含跳转后的域名检查） */
+    private static long downloadOnce(String url, java.io.File dest) throws Exception {
         if (url == null || !url.toLowerCase(Locale.ROOT).startsWith("https://")) {
             throw new CrawlerError("invalid_update_url", 400, "更新地址必须是 https");
         }
