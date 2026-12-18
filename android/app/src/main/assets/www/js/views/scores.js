@@ -54,8 +54,8 @@ export function mount(root, app) {
             <h3 id="scTitle">从左边选一首曲子</h3>
             <p class="score-desc" id="scDesc"></p>
           </div>
-          <label class="btn btn-sm file-btn">导入谱文件（GP / MusicXML / PDF / alphaTex）
-            <input type="file" id="scImport" accept=".gp,.gp3,.gp4,.gp5,.gpx,.gp7,.xml,.musicxml,.mxl,.pdf,.atex,.tex" hidden>
+          <label class="btn btn-sm file-btn">导入谱文件（GP / MusicXML / PDF / 图片 / alphaTex）
+            <input type="file" id="scImport" accept=".gp,.gp3,.gp4,.gp5,.gpx,.gp7,.xml,.musicxml,.mxl,.pdf,.png,.jpg,.jpeg,.webp,.atex,.tex" hidden>
           </label>
         </div>
 
@@ -106,16 +106,19 @@ export function mount(root, app) {
   const scImport = $('#scImport');
 
   const state = {
-    mode: 'none', // 'at' | 'pdf'
+    mode: 'none', // 'at' | 'pdf' | 'img'
     alphaTab: null,
     api: null,
     currentScoreId: null,
     pdfDoc: null,
     pdfScale: 1.2,
+    imgScale: 1,
+    imgUrl: '',
     pdfTitle: '',
     pdfBusy: false,
     atScale: 1.0,
   };
+  const KIND_TEXT = { pdf: 'PDF', img: '乐谱图片', tex: 'alphaTex', gp: 'Guitar Pro / MusicXML' };
 
   /* ============================================================
      列表
@@ -140,7 +143,7 @@ export function mount(root, app) {
           ${imported.map((it) => `
             <button type="button" class="score-item" data-file="${esc(it.fileId)}">
               <span class="score-item-title">${esc(it.title || '导入的谱')}</span>
-              <span class="score-item-meta">${it.kind === 'pdf' ? 'PDF' : it.kind === 'tex' ? 'alphaTex' : 'Guitar Pro / MusicXML'} · 本机</span>
+              <span class="score-item-meta">${KIND_TEXT[it.kind] || '本机'} · 本机</span>
             </button>
           `).join('')}
         </div>`;
@@ -154,11 +157,11 @@ export function mount(root, app) {
 
   function setMode(mode) {
     state.mode = mode;
-    const isPdf = mode === 'pdf';
-    scAt.hidden = isPdf;
-    scPdf.hidden = !isPdf;
-    scStaveField.hidden = isPdf;
-    if (isPdf) {
+    const isDoc = mode === 'pdf' || mode === 'img';
+    scAt.hidden = isDoc;
+    scPdf.hidden = !isDoc;
+    scStaveField.hidden = isDoc;
+    if (isDoc) {
       scPlay.disabled = true;
       scStop.disabled = true;
     } else if (mode === 'at') {
@@ -307,10 +310,30 @@ export function mount(root, app) {
     }
   }
 
+  async function showImg(bytes, title) {
+    stopAlpha();
+    setMode('img');
+    scPatchTitle(title);
+    scLevel.textContent = '乐谱图片';
+    if (state.imgUrl) { try { URL.revokeObjectURL(state.imgUrl); } catch (err) { /* ignore */ } }
+    scPdf.innerHTML = '';
+    state.imgUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+    const img = document.createElement('img');
+    img.className = 'sheet-img';
+    img.alt = title || '乐谱图片';
+    img.src = state.imgUrl;
+    scPdf.appendChild(img);
+    state.imgScale = 1;
+    img.style.width = '100%';
+    scScroll.scrollTop = 0;
+    setStatus('乐谱图片（可缩放查看）');
+  }
+
   /* ============================================================
      导入本地文件
      ============================================================ */
   const GP_EXT = /\.(gp|gp3|gp4|gp5|gpx|gp7|musicxml|mxl|xml)$/i;
+  const IMG_EXT = /\.(png|jpe?g|webp)$/i;
 
   async function importFile(file) {
     if (!file) return;
@@ -318,6 +341,15 @@ export function mount(root, app) {
     const ext = (name.match(/\.[^.]+$/) || [''])[0].toLowerCase();
     try {
       setStatus('正在读取文件…');
+      if (IMG_EXT.test(name)) {
+        const bytes = await file.arrayBuffer();
+        const id = uid();
+        await fileStore.putFile({ id, name, mime: file.type || 'image/png', kind: 'img', bytes, createdAt: Date.now() });
+        store.addLibraryItem({ type: 'file', title: name.replace(/\.[^.]+$/, ''), fileId: id, kind: 'img', size: file.size });
+        renderList();
+        await showImg(bytes, name.replace(/\.[^.]+$/, ''));
+        return;
+      }
       if (ext === '.pdf') {
         const bytes = await file.arrayBuffer();
         const id = uid();
@@ -342,7 +374,7 @@ export function mount(root, app) {
         await showFileBytes(bytes, 'gp', name.replace(/\.[^.]+$/, ''), '本地导入的 Guitar Pro / MusicXML 谱文件（只存在本机）');
         return;
       }
-      setStatus('不支持的文件类型：请选 .gp3/.gp4/.gp5/.gpx/.gp7、.musicxml/.mxl、.pdf 或 .atex');
+      setStatus('不支持的文件类型：请选 .gp3/.gp4/.gp5/.gpx/.gp7、.musicxml/.mxl、.pdf、.atex 或 .png/.jpg');
     } catch (err) {
       setStatus('导入失败：' + (err && err.message ? err.message : err));
     }
@@ -352,6 +384,7 @@ export function mount(root, app) {
     const rec = await fileStore.getFile(fileId);
     if (!rec) { setStatus('这个文件已不在本机（可能被清理了）'); return; }
     if (rec.kind === 'pdf') await showPdf(rec.bytes, rec.name);
+    else if (rec.kind === 'img') await showImg(rec.bytes, rec.name);
     else if (rec.kind === 'gp') await showFileBytes(rec.bytes, 'gp', rec.name, '本地导入的 Guitar Pro / MusicXML 谱');
     else if (rec.kind === 'tex') await showTex(new TextDecoder().decode(rec.bytes), { title: rec.name, desc: '导入的 alphaTex 文本谱', level: '导入' });
   }
@@ -400,6 +433,12 @@ export function mount(root, app) {
   });
 
   $('#scZoomIn').addEventListener('click', () => {
+    if (state.mode === 'img') {
+      state.imgScale = clamp(state.imgScale * 1.15, 0.6, 3.5);
+      const img = scPdf.querySelector('.sheet-img');
+      if (img) img.style.width = Math.round(state.imgScale * 100) + '%';
+      return;
+    }
     if (state.mode === 'pdf') {
       state.pdfScale = clamp(state.pdfScale * 1.15, 0.5, 3.2);
       renderPdfPages().catch(() => {});
@@ -412,6 +451,12 @@ export function mount(root, app) {
     state.api.render();
   });
   $('#scZoomOut').addEventListener('click', () => {
+    if (state.mode === 'img') {
+      state.imgScale = clamp(state.imgScale / 1.15, 0.6, 3.5);
+      const img = scPdf.querySelector('.sheet-img');
+      if (img) img.style.width = Math.round(state.imgScale * 100) + '%';
+      return;
+    }
     if (state.mode === 'pdf') {
       state.pdfScale = clamp(state.pdfScale / 1.15, 0.5, 3.2);
       renderPdfPages().catch(() => {});
@@ -445,6 +490,8 @@ export function mount(root, app) {
       }
       try { if (state.pdfDoc) state.pdfDoc.destroy(); } catch (err) { /* ignore */ }
       state.pdfDoc = null;
+      if (state.imgUrl) { try { URL.revokeObjectURL(state.imgUrl); } catch (err) { /* ignore */ } }
+      state.imgUrl = '';
     },
   };
 }

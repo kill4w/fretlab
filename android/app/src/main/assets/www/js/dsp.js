@@ -321,23 +321,27 @@ export function estimateKey(chromaVec) {
  * 按小节切分 + 每小节匹配和弦模板，得到“和弦草稿”。
  * bpm 决定小节长度；offsetSec 是第一小节起点（默认 0）。
  */
-export function analyzeBars(samples, sampleRate, { bpm = 96, beatsPerBar = 4, offsetSec = 0 } = {}) {
+export function analyzeBars(samples, sampleRate, { bpm = 96, beatsPerBar = 4, offsetSec = 0, chordsPerBar = 1 } = {}) {
   const duration = samples.length / sampleRate;
   const barDur = (60 / bpm) * beatsPerBar;
+  const segs = Math.max(1, Math.min(4, Math.round(chordsPerBar) || 1));
+  const segDur = barDur / segs;
   const usable = Math.max(0, duration - offsetSec);
   let totalBars = Math.floor(usable / barDur + 0.04);
   if (totalBars < 1 && usable > 0.3) totalBars = 1;
   const bars = [];
   const chromaSum = new Float32Array(12);
-  for (let i = 0; i < totalBars; i++) {
-    const start = offsetSec + i * barDur;
-    const end = start + barDur;
+  for (let i = 0; i < totalBars * segs; i++) {
+    const start = offsetSec + i * segDur;
+    const end = start + segDur;
     const chroma = chromaForRange(samples, sampleRate, start, end);
-    for (let p = 0; p < 12; p++) chromaSum[p] += chroma[p];
+    for (let p = 0; p < 12; p++) chromaSum[p] += chroma[p] / segs;
     const m = matchChord(chroma);
     const silent = m.energy < 0.002 * barDur * 100; // 很安静的小节
     bars.push({
       index: i,
+      bar: Math.floor(i / segs),
+      seg: i % segs,
       start,
       end,
       chord: silent ? null : m.chord,
@@ -349,7 +353,7 @@ export function analyzeBars(samples, sampleRate, { bpm = 96, beatsPerBar = 4, of
     });
   }
   const key = totalBars > 0 ? estimateKey(chromaSum) : null;
-  return { key, bars, totalBars, barDur };
+  return { key, bars, totalBars, barDur, segs, segDur };
 }
 
 // ---------- WAV 编码（16-bit PCM 单声道）----------
@@ -492,4 +496,184 @@ export function synthesizeDemoSong(sampleRate = 44100) {
 // 供别处可能用到的常量（比如根据 midi 生成拨弦样本）
 export function pluckMidi(midi, sampleRate, duration = 1.8) {
   return karplusStrong(midiToFreq(midi), sampleRate, duration);
+}
+
+// ---------- 单音旋律自动扒谱（帧级 YIN 音高追踪 → 音符切分） ----------
+/**
+ * 从一段音频里逐帧追踪音高并切成音符（适合清晰单音旋律 / solo；多声部混音请先截取旋律清晰的片段）。
+ * 返回 [{t: 绝对时间(秒), dur, midi}]，按时间排序。
+ */
+export function transcribeMelody(samples, sampleRate, opts = {}) {
+  const startSec = opts.startSec == null ? 0 : Math.max(0, opts.startSec);
+  const endSec = opts.endSec == null ? samples.length / sampleRate : Math.min(samples.length / sampleRate, opts.endSec);
+  if (!(endSec > startSec)) return [];
+  // 降采样到约 16kHz（旋律 70~1000Hz 足够），减少计算量
+  const factor = Math.max(1, Math.round(sampleRate / 16000));
+  const sr = sampleRate / factor;
+  const i0 = Math.floor(startSec * sampleRate);
+  const i1 = Math.min(samples.length, Math.floor(endSec * sampleRate));
+  const len = Math.floor((i1 - i0) / factor);
+  if (len < 2048) return [];
+  const dec = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    let s = 0;
+    const base = i0 + i * factor;
+    for (let k = 0; k < factor; k++) s += samples[base + k];
+    dec[i] = s / factor;
+  }
+  const win = 1024;
+  const hop = 128;
+  const frameDur = hop / sr;
+  const frames = [];
+  const minClarity = opts.minClarity == null ? 0.6 : opts.minClarity;
+  const minFreq = opts.minFreq == null ? 70 : opts.minFreq;
+  const maxFreq = opts.maxFreq == null ? 1000 : opts.maxFreq;
+  for (let pos = 0; pos + win <= len; pos += hop) {
+    const res = detectPitch(dec.subarray(pos, pos + win), sr, {
+      minFreq, maxFreq, threshold: opts.yinThreshold == null ? 0.12 : opts.yinThreshold,
+      silenceRms: opts.silenceRms == null ? 0.006 : opts.silenceRms,
+    });
+    const t = startSec + pos / sr;
+    if (res.freq > 0 && res.clarity > minClarity) {
+      frames.push({ t, midi: 69 + 12 * Math.log2(res.freq / 440) });
+    } else {
+      frames.push({ t, midi: null });
+    }
+  }
+  if (frames.length < 4) return [];
+  // 5 帧中位数平滑，压掉抖动
+  const smoothed = frames.map((f, i) => {
+    if (f.midi == null) return { t: f.t, midi: null };
+    const vals = [];
+    for (let k = -2; k <= 2; k++) {
+      const g = frames[i + k];
+      if (g && g.midi != null) vals.push(g.midi);
+    }
+    vals.sort((a, b) => a - b);
+    return { t: f.t, midi: vals[Math.floor(vals.length / 2)] };
+  });
+  // 分段成音符：连续 3 帧稳定在新音高才换音，≤3 帧的空隙算同一个音
+  const notes = [];
+  const minDur = opts.minDurSec == null ? 0.08 : opts.minDurSec;
+  const n = smoothed.length;
+  let i = 0;
+  while (i < n) {
+    if (smoothed[i].midi == null) { i++; continue; }
+    const startIdx = i;
+    const vals = [smoothed[i].midi];
+    let j = i + 1;
+    let gap = 0;
+    while (j < n) {
+      const f = smoothed[j];
+      if (f.midi == null) {
+        gap++;
+        if (gap > 3) break;
+        j++;
+        continue;
+      }
+      gap = 0;
+      vals.sort((a, b) => a - b);
+      const med = vals[Math.floor(vals.length / 2)];
+      if (Math.abs(f.midi - med) > 0.75) {
+        const next1 = smoothed[j + 1];
+        const next2 = smoothed[j + 2];
+        const stable = next1 && next1.midi != null && Math.abs(next1.midi - f.midi) <= 0.75
+          && next2 && next2.midi != null && Math.abs(next2.midi - f.midi) <= 0.75;
+        if (stable) break;
+        j++;
+        continue;
+      }
+      vals.push(f.midi);
+      j++;
+    }
+    let endIdx = Math.min(j - 1, n - 1);
+    while (endIdx > startIdx && smoothed[endIdx].midi == null) endIdx--;
+    const startT = smoothed[startIdx].t;
+    const endT = smoothed[endIdx].t + frameDur;
+    const dur = endT - startT;
+    if (dur >= minDur && vals.length >= 4) {
+      const sorted = [...vals].sort((a, b) => a - b);
+      const med = sorted[Math.floor(sorted.length / 2)];
+      notes.push({
+        t: Math.round(startT * 1000) / 1000,
+        dur: Math.round(dur * 1000) / 1000,
+        midi: Math.max(40, Math.min(84, Math.round(med))),
+      });
+    }
+    i = j;
+  }
+  // 清理音符切换瞬间的八度鬼音：很短（<0.2s）且紧挨着前/后同音名高/低八度的音符 → 丢弃
+  const cleaned = [];
+  for (let k = 0; k < notes.length; k++) {
+    const cur = notes[k];
+    if (cur.dur < 0.2) {
+      const prev = notes[k - 1];
+      const nxt = notes[k + 1];
+      const octaveGhost = (prev && Math.abs(cur.midi - prev.midi) === 12 && cur.t - (prev.t + prev.dur) < 0.06)
+        || (nxt && Math.abs(nxt.midi - cur.midi) === 12 && nxt.t - (cur.t + cur.dur) < 0.06);
+      if (octaveGhost) continue;
+    }
+    cleaned.push(cur);
+  }
+  return cleaned;
+}
+
+/** 把一串单音（midi）分配成标准调弦下的 弦/品（动态规划：少移动 + 偏好低品位） */
+export function melodyToTabEvents(notes, opts = {}) {
+  const minFret = opts.minFret == null ? 0 : opts.minFret;
+  const maxFret = opts.maxFret == null ? 15 : opts.maxFret;
+  const OPEN = [40, 45, 50, 55, 59, 64];
+  if (!notes || !notes.length) return [];
+  const cands = notes.map((nt) => {
+    const list = [];
+    for (let s = 0; s < 6; s++) {
+      const fret = nt.midi - OPEN[s];
+      if (fret >= minFret && fret <= maxFret) list.push({ s, fret });
+    }
+    if (!list.length) {
+      for (let s = 0; s < 6; s++) {
+        const fret = nt.midi - OPEN[s];
+        if (fret >= 0 && fret <= 22) list.push({ s, fret });
+      }
+    }
+    if (!list.length) {
+      let bestS = 5;
+      let bestF = 24;
+      for (let s = 0; s < 6; s++) {
+        const fret = nt.midi - OPEN[s];
+        if (fret >= 0 && fret < bestF) { bestF = fret; bestS = s; }
+      }
+      list.push({ s: bestS, fret: Math.max(0, Math.min(24, bestF)) });
+    }
+    return list;
+  });
+  let dp = cands[0].map((c) => ({ cost: c.fret * 0.4 + Math.abs(c.s - 3) * 0.3, prev: -1 }));
+  const parents = [];
+  for (let i = 1; i < notes.length; i++) {
+    parents.push(dp);
+    const next = cands[i].map((c) => {
+      let best = Infinity;
+      let bp = 0;
+      for (let k = 0; k < cands[i - 1].length; k++) {
+        const p = cands[i - 1][k];
+        const move = Math.abs(c.s - p.s) * 2.2 + Math.abs(c.fret - p.fret) * 0.5 + (c.s !== p.s ? 0.6 : 0);
+        const cost = dp[k].cost + move;
+        if (cost < best) { best = cost; bp = k; }
+      }
+      return { cost: best + c.fret * 0.1, prev: bp };
+    });
+    dp = next;
+  }
+  let bi = 0;
+  for (let k = 1; k < dp.length; k++) if (dp[k].cost < dp[bi].cost) bi = k;
+  const picks = new Array(notes.length);
+  for (let i = notes.length - 1; i >= 0; i--) {
+    picks[i] = cands[i][bi];
+    if (i > 0) {
+      const prevIdx = dp[bi].prev;
+      dp = parents[i - 1];
+      bi = prevIdx;
+    }
+  }
+  return notes.map((nt, idx) => ({ ...nt, string: picks[idx].s, fret: picks[idx].fret }));
 }

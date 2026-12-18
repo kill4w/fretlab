@@ -5,12 +5,17 @@ import {
 } from '../theory.js';
 import {
   analyzeBars, synthesizeDemoSong, wavEncode, DEMO_SONG, CHORD_QUALITIES,
+  transcribeMelody, melodyToTabEvents,
 } from '../dsp.js';
 import { getCtx, resumeAudio, pluck, stopMic } from '../audio.js';
 import { draftToAlphaTex, chordChartText } from '../atex.js';
+import {
+  renderSheetCanvas, canvasToPngBytes, canvasToJpegBytes, buildImagePdf, quantizeNotesToBeats,
+} from '../sheet.js';
 import { fretboardSVG, bindFretboardClicks, chordDiagramSVG } from '../fretboard.js';
 import * as store from '../store.js';
-import { esc, fmtTime, fmtTimeMs, clamp } from '../util.js';
+import * as fileStore from '../fileStore.js';
+import { esc, uid, fmtTime, fmtTimeMs, clamp } from '../util.js';
 
 const CHORD_OPTIONS = (() => {
   const opts = ['<option value="NC">N.C.（无和弦）</option>'];
@@ -64,6 +69,13 @@ export function mount(root, app) {
       <div class="card-head"><h3>3 · 和弦草稿（自动扒）</h3><span class="card-sub">按小节做和弦模板匹配，结果可手动改</span></div>
       <div class="toolbar">
         <label class="field">BPM <input type="number" id="stBpm" min="40" max="220" step="1" value="96" class="num-input"></label>
+        <label class="field">和弦切分
+          <select id="stSegs" class="text-input">
+            <option value="1">每小节 1 个</option>
+            <option value="2">每 2 拍 1 个（更细）</option>
+            <option value="4">每拍 1 个（最细）</option>
+          </select>
+        </label>
         <button class="btn btn-accent btn-sm" id="stAnalyzeBtn" type="button">重新分析</button>
         <button class="btn btn-sm" id="stAlignBtn" type="button" title="把当前播放位置当作第 1 小节起点">当前位置 = 第 1 小节起点</button>
         <span class="st-key" id="stKey">调性：--</span>
@@ -98,6 +110,26 @@ export function mount(root, app) {
       <p class="hint">用法：先点播放，听到要记的音时在指板上点对应的弦和品；草稿会按时间排好。“跟随原曲试听”会把原曲和你记的音一起放出来，方便核对。</p>
     </section>
 
+    <section class="card" id="stMelody" hidden>
+      <div class="card-head"><h3>5 · 自动扒旋律 → 生成乐谱图</h3><span class="card-sub">逐帧识别单音旋律（solo / 旋律清楚的段落最准），量化成六线谱，可生成图片 / PDF 存进谱库</span></div>
+      <div class="toolbar">
+        <button class="btn btn-accent btn-sm" id="stMelBtn" type="button">自动扒旋律（当前范围）</button>
+        <button class="btn btn-sm" id="stMelPlay" type="button" disabled>试听识别结果</button>
+        <button class="btn btn-sm" id="stMelScore" type="button" disabled>生成六线谱（可播放/光标）</button>
+        <button class="btn btn-sm" id="stMelImg" type="button" disabled>生成乐谱图</button>
+      </div>
+      <p class="hint" id="stMelInfo">有 AB 循环就只扒 A→B 那段，否则从“第 1 小节起点”开始最多扒 90 秒。想让节拍对齐更准：先把 BPM 和 “当前位置 = 第 1 小节起点” 设好，或者只截取一句清晰的旋律。</p>
+      <div id="stMelPreview" hidden>
+        <div class="mel-preview-wrap"><img id="stMelImgEl" class="sheet-img" alt="自动扒谱乐谱图"></div>
+        <div class="toolbar">
+          <input type="text" id="stMelName" class="text-input" placeholder="乐谱名字（存进谱库）" maxlength="60">
+          <button class="btn btn-accent btn-sm" id="stMelSavePdf" type="button">存为 PDF 到谱库</button>
+          <button class="btn btn-sm" id="stMelSavePng" type="button">存为图片到谱库</button>
+        </div>
+        <p class="hint">存进去后在“我的 → 谱库”或“曲库 → 我的导入”里点开就能看；图片也可以直接长按 / 截图保存。</p>
+      </div>
+    </section>
+
     <p class="studio-msg" id="stMsg" role="status" aria-live="polite"></p>
   `;
 
@@ -121,6 +153,10 @@ export function mount(root, app) {
     analysis: null,
     bars: [],
     barDur: 0,
+    segs: 1,
+    segDur: 0,
+    melody: null,
+    sheetCanvas: null,
     playing: false,
     abA: null,
     abB: null,
@@ -180,6 +216,8 @@ export function mount(root, app) {
     $('#stPlayer').hidden = false;
     $('#stAnalyze').hidden = false;
     $('#stDictate').hidden = false;
+    $('#stMelody').hidden = false;
+    resetMelody();
     updateAbLabel();
     updateSpeedUi();
     updatePlayBtn();
@@ -425,6 +463,7 @@ export function mount(root, app) {
 
   /* ---------- 分析 ---------- */
   const stBpm = $('#stBpm');
+  const stSegs = $('#stSegs');
   const stAnalyzeBtn = $('#stAnalyzeBtn');
   const stAlignBtn = $('#stAlignBtn');
   const stKey = $('#stKey');
@@ -437,13 +476,18 @@ export function mount(root, app) {
     if (!st.samples) return;
     st.bpm = clamp(Number(stBpm.value) || 96, 40, 220);
     stBpm.value = String(st.bpm);
+    st.segs = Math.max(1, Math.min(4, Number(stSegs.value) || 1));
     stAnalyzeBtn.disabled = true;
     stKey.textContent = '调性：分析中…';
     setTimeout(() => {
       try {
-        const res = analyzeBars(st.samples, st.sampleRate, { bpm: st.bpm, beatsPerBar: 4, offsetSec: st.offset });
+        const res = analyzeBars(st.samples, st.sampleRate, {
+          bpm: st.bpm, beatsPerBar: 4, offsetSec: st.offset, chordsPerBar: st.segs,
+        });
         st.analysis = res;
         st.barDur = res.barDur;
+        st.segs = res.segs;
+        st.segDur = res.segDur;
         st.bars = res.bars.map((b) => ({
           ...b,
           specKey: b.chord ? chordSpecKey(b.chord.root, b.chord.quality) : 'NC',
@@ -457,7 +501,7 @@ export function mount(root, app) {
         renderBars();
         renderDictationFretboard();
         renderWave(audioEl.currentTime);
-        msg(`已按 ${st.bpm} BPM 生成 ${st.bars.length} 小节的和弦草稿，可直接改。`);
+        msg(`已按 ${st.bpm} BPM 生成 ${res.totalBars} 小节和弦草稿（${st.segs > 1 ? `每小节 ${st.segs} 段` : '每小节 1 个'}），可直接改。`);
       } catch (err) {
         stKey.textContent = '调性：分析失败';
         msg('分析失败：' + (err && err.message ? err.message : '未知错误'));
@@ -470,14 +514,21 @@ export function mount(root, app) {
   function renderChordChartView() {
     const el = root.querySelector('#stChart');
     if (!el) return;
-    el.textContent = st.bars.length ? chordChartText(st.bars, 4) : '（分析后显示）';
+    el.textContent = st.bars.length ? chordChartText(st.bars, 4 * (st.segs || 1)) : '（分析后显示）';
+  }
+
+  function barLabel(i) {
+    const segs = st.segs || 1;
+    if (segs <= 1) return String(i + 1);
+    if (segs === 2) return `${Math.floor(i / 2) + 1}${i % 2 === 0 ? 'a' : 'b'}`;
+    return `${Math.floor(i / segs) + 1}.${(i % segs) + 1}`;
   }
 
   function renderBars() {
     stBars.innerHTML = st.bars.map((b, i) => `
       <div class="bar-block" data-bar="${i}">
-        <span class="bar-no">${i + 1}</span>
-        <select class="bar-select" data-bar-select="${i}" aria-label="第 ${i + 1} 小节和弦">${CHORD_OPTIONS}</select>
+        <span class="bar-no">${barLabel(i)}</span>
+        <select class="bar-select" data-bar-select="${i}" aria-label="第 ${barLabel(i)} 段和弦">${CHORD_OPTIONS}</select>
         <span class="bar-meta">${fmtTimeMs(b.start)}</span>
       </div>
     `).join('');
@@ -528,9 +579,10 @@ export function mount(root, app) {
 
   function updateActiveBar(t) {
     if (!st.bars.length || !st.barDur) return;
+    const segDur = st.segDur || st.barDur;
     let idx = -1;
     if (t >= st.offset) {
-      const k = Math.floor((t - st.offset) / st.barDur);
+      const k = Math.floor((t - st.offset) / segDur);
       if (k >= 0 && k < st.bars.length) idx = k;
     }
     if (idx === st.activeBar) return;
@@ -540,7 +592,11 @@ export function mount(root, app) {
     });
     if (idx >= 0) {
       showChord(st.bars[idx]);
-      stNowHint.textContent = `第 ${idx + 1} 小节 · 置信度 ${Math.round((st.bars[idx].confidence || 0) * 100)}%`;
+      const segs = st.segs || 1;
+      const posLabel = segs > 1
+        ? `第 ${Math.floor(idx / segs) + 1} 小节（第 ${(idx % segs) + 1}/${segs} 拍段）`
+        : `第 ${idx + 1} 小节`;
+      stNowHint.textContent = `${posLabel} · 置信度 ${Math.round((st.bars[idx].confidence || 0) * 100)}%`;
       const el = stBars.querySelector(`.bar-block[data-bar="${idx}"]`);
       if (el && st.playing) el.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
     }
@@ -665,6 +721,157 @@ export function mount(root, app) {
       msg('没有加载原曲：只播放草稿里的音（按记录的时间间隔）。');
     }
   });
+
+  /* ---------- 自动扒旋律 → 乐谱 ---------- */
+  const stMelBtn = $('#stMelBtn');
+  const stMelPlay = $('#stMelPlay');
+  const stMelScore = $('#stMelScore');
+  const stMelImg = $('#stMelImg');
+  const stMelInfo = $('#stMelInfo');
+  const stMelPreview = $('#stMelPreview');
+  const stMelImgEl = $('#stMelImgEl');
+  const stMelName = $('#stMelName');
+  const MEL_HINT = '有 AB 循环就只扒 A→B 那段，否则从“第 1 小节起点”开始最多扒 90 秒。想让节拍对齐更准：先把 BPM 和 “当前位置 = 第 1 小节起点” 设好，或者只截取一句清晰的旋律。';
+  const MEL_MAX_SEC = 90;
+
+  function resetMelody() {
+    st.melody = null;
+    st.sheetCanvas = null;
+    stMelPreview.hidden = true;
+    stMelImgEl.removeAttribute('src');
+    stMelInfo.textContent = MEL_HINT;
+    stMelPlay.disabled = true;
+    stMelScore.disabled = true;
+    stMelImg.disabled = true;
+  }
+
+  function melRange() {
+    if (st.abA != null && st.abB != null) {
+      return [Math.min(st.abA, st.abB), Math.max(st.abA, st.abB)];
+    }
+    const a = clamp(st.offset, 0, Math.max(0, st.duration - 1));
+    return [a, Math.min(st.duration, a + MEL_MAX_SEC)];
+  }
+
+  stMelBtn.addEventListener('click', () => {
+    if (!st.samples) return;
+    const [a, b] = melRange();
+    if (b - a < 1) { msg('区间太短（不到 1 秒）：先设好 A/B 或换个位置再扒。'); return; }
+    stMelBtn.disabled = true;
+    stMelInfo.textContent = '正在逐帧识别音高，请稍等…';
+    setTimeout(() => {
+      try {
+        const t0 = performance.now();
+        const raw = transcribeMelody(st.samples, st.sampleRate, { startSec: a, endSec: b, minDurSec: 0.08 });
+        const notes = melodyToTabEvents(raw);
+        const ms = Math.round(performance.now() - t0);
+        st.melody = notes.length ? { notes, startT: a, endT: b, bpm: st.bpm, offset: st.offset } : null;
+        st.sheetCanvas = null;
+        stMelPreview.hidden = true;
+        if (!notes.length) {
+          stMelPlay.disabled = true;
+          stMelScore.disabled = true;
+          stMelImg.disabled = true;
+          stMelInfo.textContent = `区间 ${fmtTimeMs(a)}–${fmtTimeMs(b)} 没识别到清晰的单音旋律。试试只截取旋律最清楚的片段（设 A/B），或换一首旋律线条更明显的歌。`;
+          msg('没识别到清晰旋律。');
+        } else {
+          stMelPlay.disabled = false;
+          stMelScore.disabled = false;
+          stMelImg.disabled = false;
+          const names = notes.slice(0, 10).map((n) => midiToName(n.midi)).join(' ');
+          stMelInfo.textContent = `识别到 ${notes.length} 个音（${fmtTimeMs(a)}–${fmtTimeMs(b)}，耗时 ${ms} ms）：${names}${notes.length > 10 ? ' …' : ''} —— 结果像草稿，建议先“试听识别结果”核对。`;
+          msg('旋律识别完成：可“试听识别结果”，或“生成六线谱” / “生成乐谱图”。');
+        }
+      } catch (err) {
+        stMelInfo.textContent = '识别失败';
+        msg('识别失败：' + (err && err.message ? err.message : err));
+      } finally {
+        stMelBtn.disabled = false;
+      }
+    }, 30);
+  });
+
+  stMelPlay.addEventListener('click', () => {
+    if (!st.melody || !st.melody.notes.length) { msg('先点“自动扒旋律”。'); return; }
+    const c = resumeAudio();
+    const base = c.currentTime + 0.15;
+    const t0 = st.melody.notes[0].t;
+    for (const n of st.melody.notes) {
+      pluck(openMidi('standard', n.string) + n.fret, { when: base - c.currentTime + Math.max(0, n.t - t0), gain: 0.85 });
+    }
+    msg(`正在用吉他音色试听识别出的 ${st.melody.notes.length} 个音（按原曲时间间隔）…`);
+  });
+
+  stMelScore.addEventListener('click', () => {
+    if (!st.melody || !st.melody.notes.length) { msg('先点“自动扒旋律”。'); return; }
+    const events = st.melody.notes.map((n) => ({ t: n.t, string: n.string, fret: n.fret }));
+    const tex = draftToAlphaTex(events, { bpm: st.bpm, offset: st.offset, title: `自动扒谱 · ${st.title || '草稿'}` });
+    if (!tex) { msg('生成失败：没有有效音符。'); return; }
+    app.navigate('scores', {
+      tex,
+      title: `自动扒谱 → 六线谱（${st.title || '未命名'} · ${st.bpm} BPM）`,
+      desc: '由单音旋律自动识别并量化到 16 分音符网格；把位分配按“少换弦 + 偏好低品位”自动选，节奏可能与原曲有出入。',
+      level: '自动扒谱',
+    });
+  });
+
+  stMelImg.addEventListener('click', () => {
+    if (!st.melody || !st.melody.notes.length) { msg('先点“自动扒旋律”。'); return; }
+    try {
+      const qn = quantizeNotesToBeats(st.melody.notes, { bpm: st.bpm, offset: st.offset, grid: 0.25 });
+      if (!qn.length) { msg('这些音都在第 1 小节起点之前排不进谱里：设好“第 1 小节起点”或 AB 范围再试。'); return; }
+      const segs = st.segs || 1;
+      const chords = st.bars.length
+        ? Array.from({ length: Math.ceil(st.bars.length / segs) }, (_, i) => st.bars[i * segs].name)
+        : null;
+      const keyName = st.analysis && st.analysis.key ? `调性 ${st.analysis.key.best.name}` : '';
+      const canvas = renderSheetCanvas({
+        title: st.title || '自动扒谱',
+        subtitle: '自动扒谱（单音旋律）',
+        bpm: st.bpm,
+        keyName,
+        chords,
+        notes: qn,
+      });
+      st.sheetCanvas = canvas;
+      stMelImgEl.src = canvas.toDataURL('image/png');
+      stMelName.value = `自动扒谱 · ${st.title || '未命名'}`;
+      stMelPreview.hidden = false;
+      msg('乐谱图已生成：可“存为 PDF 到谱库”或“存为图片到谱库”。');
+    } catch (err) {
+      msg('生成乐谱图失败：' + (err && err.message ? err.message : err));
+    }
+  });
+
+  async function saveSheet(kind) {
+    if (!st.sheetCanvas) { msg('先点“生成乐谱图”。'); return; }
+    const name = (stMelName.value || '').trim() || `自动扒谱 · ${st.title || '未命名'}`;
+    const canvas = st.sheetCanvas;
+    try {
+      let bytes;
+      let label;
+      if (kind === 'pdf') {
+        const jpeg = await canvasToJpegBytes(canvas);
+        bytes = buildImagePdf(jpeg, canvas.width, canvas.height);
+        label = 'PDF';
+      } else {
+        bytes = await canvasToPngBytes(canvas);
+        label = '图片';
+      }
+      const id = uid();
+      const ext = kind === 'pdf' ? '.pdf' : '.png';
+      await fileStore.putFile({
+        id, name: name + ext, mime: kind === 'pdf' ? 'application/pdf' : 'image/png',
+        kind, bytes, createdAt: Date.now(),
+      });
+      store.addLibraryItem({ type: 'file', title: name, kind, fileId: id, size: bytes.length, source: `自动扒谱 · ${st.title || ''}` });
+      msg(`已把 ${label} 存进谱库：“${name}”。到“我的 → 谱库”或“曲库 → 我的导入”点开就能看。`);
+    } catch (err) {
+      msg('保存失败：' + (err && err.message ? err.message : err));
+    }
+  }
+  $('#stMelSavePdf').addEventListener('click', () => saveSheet('pdf'));
+  $('#stMelSavePng').addEventListener('click', () => saveSheet('img'));
 
   /* ---------- 事件绑定 ---------- */
   stFile.addEventListener('change', () => {

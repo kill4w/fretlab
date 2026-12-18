@@ -191,7 +191,7 @@ export function mount(root, app) {
   }
 
   function libItemHTML(it) {
-    const typeLabel = it.type === 'images' ? '图片谱' : it.type === 'dictation' ? '听写草稿' : it.type === 'file' ? (it.kind === 'pdf' ? 'PDF 谱' : '导入谱文件') : '文本谱';
+    const typeLabel = it.type === 'images' ? '图片谱' : it.type === 'dictation' ? '听写草稿' : it.type === 'file' ? (it.kind === 'pdf' ? 'PDF 谱' : it.kind === 'img' ? '乐谱图片' : '导入谱文件') : '文本谱';
     let content = '';
     if (it.type === 'file') {
       content = `<div class="toolbar"><button class="btn btn-accent btn-sm" type="button" data-open-file="${esc(it.fileId)}">打开看谱 / 播放 →</button></div>

@@ -630,6 +630,19 @@ select:hover, .text-input:hover, .textarea:hover { border-color: color-mix(in sr
 .pdf-wrap { display: grid; gap: 12px; justify-items: center; }
 .pdf-wrap[hidden] { display: none; }
 .pdf-page { display: block; background: #fff; box-shadow: 0 2px 12px rgba(0, 0, 0, .25); }
+.sheet-img { display: block; width: 100%; height: auto; border-radius: 8px; background: #fbf8f0; box-shadow: 0 2px 12px rgba(0, 0, 0, .25); }
+
+/* ---------- 扒歌室：自动扒谱乐谱图预览 ---------- */
+.mel-preview-wrap {
+  margin: 10px 0;
+  padding: 8px;
+  border: 1px solid var(--site-border);
+  border-radius: calc(var(--site-radius) * .6);
+  background: color-mix(in srgb, var(--site-bg) 70%, black);
+  overflow: auto;
+  max-height: 72vh;
+}
+#stMelody .toolbar { margin-bottom: 8px; }
 
 /* ---------- 扒歌室：和弦谱 ---------- */
 .chord-chart-wrap { margin: 4px 0 12px; }

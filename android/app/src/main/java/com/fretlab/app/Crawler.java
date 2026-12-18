@@ -623,7 +623,7 @@ public final class Crawler {
         return isGithubDownloadHost(h) || "qoder.zone".equals(h) || h.endsWith(".qoder.zone");
     }
 
-    /** 下载新版 APK：GitHub 直连失败自动走 gh-proxy 中继；自家站点源直接下 */
+    /** 下载新版 APK：GitHub 直连失败自动走 gh-proxy 中继；若中继域名也解析不了，最后兜底下载自家站点上的同版本 APK */
     public static long downloadUpdateApk(String url, java.io.File dest) throws Exception {
         if (url == null || !url.toLowerCase(Locale.ROOT).startsWith("https://")) {
             throw new CrawlerError("invalid_update_url", 400, "更新地址必须是 https");
@@ -635,7 +635,10 @@ public final class Crawler {
             throw new CrawlerError("invalid_update_url", 400, "只允许从 GitHub 或自家更新站点下载更新");
         }
         Exception lastErr = null;
-        String[] candidates = isGithub ? new String[]{url, "https://gh-proxy.com/" + url} : new String[]{url};
+        // 顺序：原地址（直连）→ gh-proxy 中继 → 自家站点备用包（与 update.json 指向同一份最新 APK，国内可直连）
+        String[] candidates = isGithub
+                ? new String[]{url, "https://gh-proxy.com/" + url, "https://fretlab-5gp9ak1rbxj.qoder.zone/download/FretLab.apk"}
+                : new String[]{url};
         for (String cand : candidates) {
             try {
                 long size = downloadOnce(cand, dest);
@@ -650,9 +653,11 @@ public final class Crawler {
                 return size;
             } catch (Exception e) {
                 lastErr = e;
+                try { new java.io.File(dest.getAbsolutePath() + ".part").delete(); } catch (Exception ignore) { /* ignore */ }
             }
         }
-        throw lastErr != null ? lastErr : new Exception("下载失败");
+        throw new Exception("GitHub 直连 / gh-proxy 中继 / 备用站点都下载失败，请检查网络后重试"
+                + (lastErr != null && lastErr.getMessage() != null ? "（" + lastErr.getMessage() + "）" : ""));
     }
 
     /** 下载新版 APK 到缓存目录；只允许从 GitHub / gh-proxy / 自家站点下载（含跳转后的域名检查） */

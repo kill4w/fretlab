@@ -7,7 +7,9 @@ import {
 import {
   karplusStrong, detectPitch, decimate, fft, analyzeBars, estimateKey, synthesizeDemoSong,
   wavEncode, DEMO_SONG, chordTemplateVector, matchChord,
+  transcribeMelody, melodyToTabEvents,
 } from '../js/dsp.js';
+import { buildImagePdf, quantizeNotesToBeats } from '../js/sheet.js';
 import { DRILLS } from '../js/data.js';
 import { buildScoreTex, draftToAlphaTex, chordChartText } from '../js/atex.js';
 import { SCORES } from '../js/scores.js';
@@ -239,6 +241,91 @@ ok('licks library sane', () => {
     assert.ok(l.bpmMax > l.bpmStart);
   }
   for (const st of LICK_STYLES) assert.ok(LICKS.some((l) => l.style === st), 'missing style ' + st);
+});
+ok('analyzeBars: half-bar chord segmentation & demo accuracy', () => {
+  const sr = 44100;
+  const samples = synthesizeDemoSong(sr);
+  const res = analyzeBars(samples, sr, { bpm: DEMO_SONG.bpm, beatsPerBar: 4, offsetSec: 0 });
+  assert.equal(res.totalBars, 8);
+  assert.equal(res.bars.length, 8);
+  assert.equal(res.segs, 1);
+  const half = analyzeBars(samples, sr, { bpm: DEMO_SONG.bpm, beatsPerBar: 4, offsetSec: 0, chordsPerBar: 2 });
+  assert.equal(half.segs, 2);
+  assert.equal(half.totalBars, 8);
+  assert.equal(half.bars.length, 16);
+  for (let i = 0; i < 16; i++) {
+    assert.equal(half.bars[i].name, DEMO_SONG.chords[Math.floor(i / 2)], `half-bar seg ${i}`);
+    assert.ok(Math.abs(half.bars[i].start - (i * half.segDur)) < 1e-6);
+  }
+});
+ok('transcribeMelody detects a plucked monophonic melody', () => {
+  const sr = 44100;
+  const midis = [64, 67, 69, 71, 74, 69];
+  const noteDur = 0.42;
+  const total = Math.ceil((noteDur * midis.length + 0.4) * sr);
+  const buf = new Float32Array(total);
+  midis.forEach((m, i) => {
+    const tone = karplusStrong(440 * Math.pow(2, (m - 69) / 12), sr, 0.55, { brightness: 0.5 });
+    const off = Math.round(i * noteDur * sr);
+    for (let k = 0; k < tone.length && off + k < total; k++) buf[off + k] += tone[k] * 0.8;
+  });
+  const t0 = Date.now();
+  const notes = transcribeMelody(buf, sr, { startSec: 0, endSec: total / sr });
+  const ms = Date.now() - t0;
+  console.log('    melody:', notes.map((n) => n.midi + '@' + n.t.toFixed(2)).join(' '), '|', ms + 'ms');
+  assert.ok(ms < 4000, 'too slow: ' + ms + 'ms');
+  assert.equal(notes.length, midis.length, 'note count');
+  for (let i = 0; i < midis.length; i++) {
+    assert.equal(notes[i].midi, midis[i], `note ${i} pitch`);
+    assert.ok(Math.abs(notes[i].t - i * noteDur) < 0.12, `note ${i} time ${notes[i].t}`);
+  }
+  // 静音段不应识别出音符
+  assert.deepEqual(transcribeMelody(new Float32Array(sr), sr, { startSec: 0, endSec: 1 }), []);
+  // 中点区间：只扒后半段
+  const part = transcribeMelody(buf, sr, { startSec: noteDur * 2, endSec: noteDur * 4 });
+  assert.deepEqual(part.map((n) => n.midi), [69, 71]);
+});
+ok('melodyToTabEvents assigns playable string/fret', () => {
+  const OPEN = [40, 45, 50, 55, 59, 64];
+  const notes = [64, 67, 69, 71, 74, 69, 76, 79, 55, 43].map((midi, i) => ({ t: i * 0.4, dur: 0.3, midi }));
+  const ev = melodyToTabEvents(notes);
+  assert.equal(ev.length, notes.length);
+  for (const e of ev) {
+    assert.ok(e.string >= 0 && e.string <= 5, 'string ' + e.string);
+    assert.ok(e.fret >= 0 && e.fret <= 15, 'fret ' + e.fret);
+    assert.equal(OPEN[e.string] + e.fret, e.midi, 'midi mismatch');
+  }
+  assert.deepEqual(melodyToTabEvents([]), []);
+});
+ok('sheet: quantizeNotesToBeats & buildImagePdf structure', () => {
+  const qn = quantizeNotesToBeats([
+    { t: 0, string: 5, fret: 0, midi: 64 },
+    { t: 0.63, string: 5, fret: 3, midi: 67 },
+    { t: 1.42, string: 4, fret: 0, midi: 59 },
+  ], { bpm: 96, offset: 0, grid: 0.25 });
+  assert.deepEqual(qn.map((n) => n.beat), [0, 1, 2.25]);
+  const fakeJpeg = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 0xFF, 0xD9]);
+  const pdf = buildImagePdf(fakeJpeg, 1240, 800);
+  const head = String.fromCharCode(...pdf.slice(0, 8));
+  const text = Buffer.from(pdf).toString('latin1');
+  assert.equal(head, '%PDF-1.4');
+  assert.ok(text.trimEnd().endsWith('%%EOF'));
+  assert.ok(text.includes('/DCTDecode'));
+  assert.ok(text.includes('/Width 1240 /Height 800'));
+  assert.ok(text.includes('/MediaBox [0 0 595.28 384.05]'));
+  const m = text.match(/startxref\n(\d+)\n%%EOF/);
+  assert.ok(m, 'startxref');
+  const xrefPos = Number(m[1]);
+  assert.ok(text.slice(xrefPos, xrefPos + 4) === 'xref', 'xref offset');
+  const table = text.slice(xrefPos).split('\n');
+  assert.equal(table[1], '0 6');
+  for (let i = 1; i <= 5; i++) {
+    const off = Number(table[2 + i].slice(0, 10));
+    assert.ok(text.slice(off, off + 20).startsWith(`${i} 0 obj`), `obj ${i} offset points to ${JSON.stringify(text.slice(off, off + 12))}`);
+  }
+  // 图片字节原样嵌入
+  const bin = Buffer.from(pdf).toString('latin1');
+  assert.ok(bin.includes(String.fromCharCode(...fakeJpeg)), 'jpeg embedded verbatim');
 });
 ok('theory lessons sane', () => {
   assert.equal(THEORY_STAGES.length, 3);
