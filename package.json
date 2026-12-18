@@ -1,0 +1,6 @@
+{
+  "name": "guitar-lab",
+  "private": true,
+  "type": "module",
+  "description": "电吉他练习台：练习台 / 跟弹判定 / 扒歌室 / 找谱 / 衔接课（自用）"
+}

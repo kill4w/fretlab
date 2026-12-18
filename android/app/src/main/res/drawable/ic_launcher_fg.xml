@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 六根弦 -->
+    <path
+        android:strokeColor="#52576a"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M26,40 L82,40 M26,46 L82,46 M26,52 L82,52 M26,58 L82,58 M26,64 L82,64 M26,70 L82,70" />
+    <!-- 琥珀色音点 -->
+    <path
+        android:fillColor="#ffb347"
+        android:pathData="M33,40 a4.4,4.4 0 1,0 8.8,0 a4.4,4.4 0 1,0 -8.8,0 Z" />
+    <path
+        android:fillColor="#ffb347"
+        android:pathData="M47,52 a4.4,4.4 0 1,0 8.8,0 a4.4,4.4 0 1,0 -8.8,0 Z" />
+    <path
+        android:fillColor="#ffb347"
+        android:pathData="M60,58 a4.4,4.4 0 1,0 8.8,0 a4.4,4.4 0 1,0 -8.8,0 Z" />
+    <path
+        android:fillColor="#ffb347"
+        android:pathData="M73,70 a4.4,4.4 0 1,0 8.8,0 a4.4,4.4 0 1,0 -8.8,0 Z" />
+</vector>

@@ -1,0 +1,391 @@
+package com.fretlab.app;
+
+import android.content.Context;
+import android.content.res.AssetManager;
+
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.TimeZone;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * App 内置的本地 HTTP 服务（只监听 127.0.0.1）：
+ *   - 提供 assets/www 下的网页静态文件
+ *   - 提供 /functions/v1/app/api/* 找谱爬虫接口（与站点 Edge Function 同路径，前端代码零改动）
+ */
+public final class LocalServer {
+
+    private static final int[] PORTS = {8765, 8766, 8767, 8768, 8769, 8770};
+
+    /** GitHub 仓库（用于 App 内检查更新） */
+    public static final String GITHUB_OWNER = "kill4w";
+    public static final String GITHUB_REPO = "fretlab";
+
+    public interface UpdateListener {
+        void onUpdateReady();
+    }
+
+    private final Context appContext;
+    private final AssetManager assets;
+    private final UpdateListener updateListener;
+    private String versionName = "1.1";
+    private int versionCode = 2;
+    private ServerSocket serverSocket;
+    private Thread acceptThread;
+    private ExecutorService pool;
+    private volatile boolean running = false;
+    private int port = 0;
+
+    public LocalServer(Context context, UpdateListener listener) {
+        this.appContext = context.getApplicationContext();
+        this.assets = appContext.getAssets();
+        this.updateListener = listener;
+        try {
+            android.content.pm.PackageInfo pi = appContext.getPackageManager()
+                    .getPackageInfo(appContext.getPackageName(), 0);
+            this.versionName = pi.versionName == null ? this.versionName : pi.versionName;
+            this.versionCode = pi.versionCode;
+        } catch (Exception ignored) {
+        }
+    }
+
+    public int start() throws Exception {
+        Exception lastErr = null;
+        for (int p : PORTS) {
+            try {
+                serverSocket = new ServerSocket(p, 32, InetAddress.getByName("127.0.0.1"));
+                port = p;
+                break;
+            } catch (Exception e) {
+                lastErr = e;
+            }
+        }
+        if (serverSocket == null) throw lastErr != null ? lastErr : new Exception("no free port");
+        running = true;
+        pool = Executors.newCachedThreadPool();
+        acceptThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                acceptLoop();
+            }
+        }, "fretlab-accept");
+        acceptThread.start();
+        return port;
+    }
+
+    public void stop() {
+        running = false;
+        try {
+            if (serverSocket != null) serverSocket.close();
+        } catch (Exception ignored) {
+        }
+        if (pool != null) pool.shutdownNow();
+    }
+
+    public int getPort() {
+        return port;
+    }
+
+    private void acceptLoop() {
+        while (running) {
+            try {
+                final Socket socket = serverSocket.accept();
+                pool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        handleClient(socket);
+                    }
+                });
+            } catch (Exception e) {
+                if (running && serverSocket != null && !serverSocket.isClosed()) continue;
+                break;
+            }
+        }
+    }
+
+    /* ---------- 请求处理 ---------- */
+    private static final class Req {
+        String method;
+        String target;
+        String path;
+        String query;
+    }
+
+    private void handleClient(Socket socket) {
+        try {
+            socket.setSoTimeout(30000);
+            BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
+            String reqLine = readLine(in);
+            if (reqLine == null || reqLine.isEmpty()) {
+                socket.close();
+                return;
+            }
+            // 读完请求头
+            while (true) {
+                String line = readLine(in);
+                if (line == null || line.isEmpty()) break;
+            }
+            Req req = new Req();
+            String[] parts = reqLine.split(" ");
+            if (parts.length < 2) {
+                socket.close();
+                return;
+            }
+            req.method = parts[0].toUpperCase(Locale.ROOT);
+            req.target = parts[1];
+            int qIdx = req.target.indexOf('?');
+            if (qIdx >= 0) {
+                req.path = req.target.substring(0, qIdx);
+                req.query = req.target.substring(qIdx + 1);
+            } else {
+                req.path = req.target;
+                req.query = "";
+            }
+            req.path = urlDecode(req.path);
+            OutputStream out = socket.getOutputStream();
+            if (!"GET".equals(req.method) && !"HEAD".equals(req.method)) {
+                sendJson(out, 405, new JSONObject().put("ok", false).put("error", "method_not_allowed"), "GET");
+            } else if (req.path.startsWith("/functions/v1/app")) {
+                handleApi(out, req);
+            } else {
+                handleStatic(out, req);
+            }
+            out.flush();
+            socket.close();
+        } catch (Exception e) {
+            try {
+                socket.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static String readLine(InputStream in) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        int c;
+        while ((c = in.read()) != -1) {
+            if (c == '\n') break;
+            if (c != '\r') bos.write(c);
+            if (bos.size() > 16384) break;
+        }
+        if (c == -1 && bos.size() == 0) return null;
+        return new String(bos.toByteArray(), StandardCharsets.ISO_8859_1);
+    }
+
+    private static String urlDecode(String s) {
+        try {
+            return URLDecoder.decode(s, "UTF-8");
+        } catch (Exception e) {
+            return s;
+        }
+    }
+
+    /* ---------- 查询参数 ---------- */
+    private static String param(String query, String name) {
+        if (query == null || query.isEmpty()) return "";
+        String[] pairs = query.split("&");
+        for (String p : pairs) {
+            int i = p.indexOf('=');
+            String k = i >= 0 ? p.substring(0, i) : p;
+            if (name.equals(urlDecode(k))) {
+                return i >= 0 ? urlDecode(p.substring(i + 1)) : "";
+            }
+        }
+        return "";
+    }
+
+    /* ---------- 静态文件 ---------- */
+    private void handleStatic(OutputStream out, Req req) throws Exception {
+        String path = req.path;
+        if (path.isEmpty() || "/".equals(path)) path = "/index.html";
+        if (path.contains("..") || path.contains("\\")) {
+            sendText(out, 404, "text/plain; charset=utf-8", "not found");
+            return;
+        }
+        String mime = mimeOf(path);
+        try {
+            InputStream is = assets.open("www" + path);
+            byte[] data = readAll(is);
+            sendBytes(out, 200, mime, data, "no-store", "HEAD".equals(req.method));
+        } catch (IOException e) {
+            sendText(out, 404, "text/plain; charset=utf-8", "not found");
+        }
+    }
+
+    private static String mimeOf(String path) {
+        String p = path.toLowerCase(Locale.ROOT);
+        if (p.endsWith(".html")) return "text/html; charset=utf-8";
+        if (p.endsWith(".css")) return "text/css; charset=utf-8";
+        if (p.endsWith(".js") || p.endsWith(".mjs")) return "text/javascript; charset=utf-8";
+        if (p.endsWith(".json")) return "application/json; charset=utf-8";
+        if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".png")) return "image/png";
+        if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "image/jpeg";
+        if (p.endsWith(".ico")) return "image/x-icon";
+        if (p.endsWith(".woff2")) return "font/woff2";
+        if (p.endsWith(".woff")) return "font/woff";
+        if (p.endsWith(".pdf")) return "application/pdf";
+        return "application/octet-stream";
+    }
+
+    /* ---------- /functions/v1/app/* ---------- */
+    private void handleApi(OutputStream out, Req req) throws Exception {
+        String rel = req.path.substring("/functions/v1/app".length());
+        if (rel.isEmpty()) rel = "/";
+        try {
+            if ("/api/health".equals(rel) || "/".equals(rel)) {
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("service", "fretlab-finder-app");
+                o.put("time", isoNow());
+                sendJson(out, 200, o, null);
+                return;
+            }
+            if ("/api/search".equals(rel)) {
+                String q = param(req.query, "q").trim();
+                if (q.length() > 60) q = q.substring(0, 60);
+                if (q.isEmpty()) {
+                    sendJson(out, 400, new JSONObject().put("ok", false).put("error", "missing_query"), null);
+                    return;
+                }
+                sendJson(out, 200, Crawler.handleSearch(q), null);
+                return;
+            }
+            if ("/api/fetch".equals(rel)) {
+                String target = param(req.query, "url").trim();
+                if (!target.toLowerCase(Locale.ROOT).startsWith("http://") && !target.toLowerCase(Locale.ROOT).startsWith("https://")) {
+                    sendJson(out, 400, new JSONObject().put("ok", false).put("error", "invalid_url"), null);
+                    return;
+                }
+                if (target.length() > 500) {
+                    sendJson(out, 400, new JSONObject().put("ok", false).put("error", "invalid_url"), null);
+                    return;
+                }
+                sendJson(out, 200, Crawler.handleFetch(target), null);
+                return;
+            }
+            if ("/api/image".equals(rel)) {
+                String target = param(req.query, "url").trim();
+                Crawler.HttpResult r = Crawler.handleImage(target);
+                sendBytes(out, 200, Crawler.contentTypeOf(r), Crawler.bytesOf(r), "public, max-age=86400", "HEAD".equals(req.method));
+                return;
+            }
+            if ("/api/app/version".equals(rel)) {
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("versionName", versionName);
+                o.put("versionCode", versionCode);
+                sendJson(out, 200, o, null);
+                return;
+            }
+            if ("/api/app/update-check".equals(rel)) {
+                if (GITHUB_OWNER.isEmpty() || GITHUB_REPO.isEmpty()) {
+                    sendJson(out, 200, new JSONObject().put("ok", false).put("error", "update_not_configured")
+                            .put("message", "尚未配置 GitHub 仓库（GITHUB_OWNER）"), null);
+                    return;
+                }
+                sendJson(out, 200, Crawler.checkGithubUpdate(GITHUB_OWNER, GITHUB_REPO, versionName), null);
+                return;
+            }
+            if ("/api/app/update-download".equals(rel)) {
+                String target = param(req.query, "url").trim();
+                java.io.File dest = new java.io.File(appContext.getCacheDir(), "update.apk");
+                long size = Crawler.downloadUpdateApk(target, dest);
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("size", size);
+                sendJson(out, 200, o, null);
+                if (updateListener != null) updateListener.onUpdateReady();
+                return;
+            }
+            sendJson(out, 404, new JSONObject().put("ok", false).put("error", "not_found"), null);
+        } catch (Crawler.CrawlerError ce) {
+            JSONObject o = new JSONObject();
+            o.put("ok", false);
+            o.put("error", ce.code);
+            if (ce.getMessage() != null) o.put("message", ce.getMessage());
+            sendJson(out, ce.status, o, null);
+        } catch (Exception e) {
+            String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+            if (msg.length() > 100) msg = msg.substring(0, 100);
+            JSONObject o = new JSONObject();
+            o.put("ok", false);
+            o.put("error", "upstream_failed");
+            o.put("message", msg);
+            sendJson(out, 502, o, null);
+        }
+    }
+
+    private static String isoNow() {
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+        f.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return f.format(new Date());
+    }
+
+    /* ---------- 响应输出 ---------- */
+    private static void sendJson(OutputStream out, int status, JSONObject obj, String extraAllow) throws IOException {
+        byte[] body = obj.toString().getBytes(StandardCharsets.UTF_8);
+        StringBuilder head = new StringBuilder();
+        head.append("HTTP/1.1 ").append(status).append(' ').append(statusText(status)).append("\r\n");
+        head.append("Content-Type: application/json; charset=utf-8\r\n");
+        head.append("Content-Length: ").append(body.length).append("\r\n");
+        head.append("Cache-Control: no-store\r\n");
+        head.append("X-Content-Type-Options: nosniff\r\n");
+        if (extraAllow != null) head.append("Allow: ").append(extraAllow).append("\r\n");
+        head.append("Connection: close\r\n\r\n");
+        out.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
+        out.write(body);
+    }
+
+    private static void sendText(OutputStream out, int status, String mime, String text) throws IOException {
+        sendBytes(out, status, mime, text.getBytes(StandardCharsets.UTF_8), "no-store", false);
+    }
+
+    private static void sendBytes(OutputStream out, int status, String mime, byte[] data, String cache, boolean headOnly) throws IOException {
+        StringBuilder head = new StringBuilder();
+        head.append("HTTP/1.1 ").append(status).append(' ').append(statusText(status)).append("\r\n");
+        head.append("Content-Type: ").append(mime).append("\r\n");
+        head.append("Content-Length: ").append(data.length).append("\r\n");
+        head.append("Cache-Control: ").append(cache).append("\r\n");
+        head.append("X-Content-Type-Options: nosniff\r\n");
+        head.append("Connection: close\r\n\r\n");
+        out.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
+        if (!headOnly) out.write(data);
+    }
+
+    private static String statusText(int status) {
+        switch (status) {
+            case 200: return "OK";
+            case 400: return "Bad Request";
+            case 404: return "Not Found";
+            case 405: return "Method Not Allowed";
+            case 413: return "Payload Too Large";
+            case 502: return "Bad Gateway";
+            default: return "Status";
+        }
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        if (in == null) return new byte[0];
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        in.close();
+        return bos.toByteArray();
+    }
+}

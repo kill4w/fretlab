@@ -1,0 +1,16 @@
+# 构建产物与本地环境
+android/build/
+android/app/build/
+android/.gradle/
+android/local.properties
+android/tools/out/
+android/tools/json.jar
+android/tools/qa/
+dev/qa-sample.pdf
+.qoder/
+*.iml
+.idea/
+node_modules/
+
+# 站点发布描述文件（含本地绑定信息，不进仓库）
+.*.qoder.site

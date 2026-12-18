@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>电吉他练习台 · FretLab</title>
+  <meta name="description" content="自用电吉他练习台：指板地图、调音器、节拍器、和弦库、跟弹判分（麦克风听音准和节奏）、扒歌练习室（变速循环 + 自动和弦草稿 + 听写板）、找谱爬虫和 8 节衔接课。">
+  <meta name="theme-color" content="#101013">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect x='1' y='1' width='46' height='46' rx='11' fill='%231a1b20' stroke='%232d2f38'/%3E%3Cg stroke='%234a4d59' stroke-width='1'%3E%3Cline x1='8' y1='13' x2='40' y2='13'/%3E%3Cline x1='8' y1='17.4' x2='40' y2='17.4'/%3E%3Cline x1='8' y1='21.8' x2='40' y2='21.8'/%3E%3Cline x1='8' y1='26.2' x2='40' y2='26.2'/%3E%3Cline x1='8' y1='30.6' x2='40' y2='30.6'/%3E%3Cline x1='8' y1='35' x2='40' y2='35'/%3E%3C/g%3E%3Ccircle cx='16' cy='13' r='2.8' fill='%23ffb347'/%3E%3Ccircle cx='23' cy='21.8' r='2.8' fill='%23ffb347'/%3E%3Ccircle cx='30' cy='26.2' r='2.8' fill='%23ffb347'/%3E%3Ccircle cx='37' cy='35' r='2.8' fill='%23ffb347'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+  <div class="bg-grid" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#/practice" aria-label="电吉他练习台 首页">
+        <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true">
+          <rect x="1" y="1" width="46" height="46" rx="11" fill="#1a1b20" stroke="#2d2f38"/>
+          <g stroke="#4a4d59" stroke-width="1">
+            <line x1="8" y1="13" x2="40" y2="13"/>
+            <line x1="8" y1="17.4" x2="40" y2="17.4"/>
+            <line x1="8" y1="21.8" x2="40" y2="21.8"/>
+            <line x1="8" y1="26.2" x2="40" y2="26.2"/>
+            <line x1="8" y1="30.6" x2="40" y2="30.6"/>
+            <line x1="8" y1="35" x2="40" y2="35"/>
+          </g>
+          <circle cx="16" cy="13" r="2.8" fill="#ffb347"/>
+          <circle cx="23" cy="21.8" r="2.8" fill="#ffb347"/>
+          <circle cx="30" cy="26.2" r="2.8" fill="#ffb347"/>
+          <circle cx="37" cy="35" r="2.8" fill="#ffb347"/>
+        </svg>
+        <div class="brand-text">
+          <span class="eyebrow">FRETLAB · 自用练习室</span>
+          <span class="brand-name">电吉他练习台</span>
+        </div>
+      </a>
+      <nav class="nav" aria-label="主导航">
+        <a class="nav-link" href="#/practice" data-view="practice">练习台</a>
+        <a class="nav-link" href="#/drills" data-view="drills">跟弹</a>
+        <a class="nav-link" href="#/scores" data-view="scores">曲库</a>
+        <a class="nav-link" href="#/studio" data-view="studio">扒歌室</a>
+        <a class="nav-link" href="#/finder" data-view="finder">找谱</a>
+        <a class="nav-link" href="#/lessons" data-view="lessons">课程</a>
+        <a class="nav-link" href="#/mine" data-view="mine">我的</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="view" class="app" aria-live="off"></main>
+
+  <footer class="site-foot">
+    <div class="site-foot-inner">
+      <p>FRETLAB 电吉他练习台 · 自用</p>
+      <p>拨弦音色、节拍器、识别分析全部在浏览器本地完成；谱库和练习记录存在本机浏览器里。</p>
+    </div>
+  </footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,223 @@
+// 纯逻辑自测：node dev/tests.mjs
+import assert from 'node:assert/strict';
+import {
+  OPEN_MIDI, TUNINGS, openMidi, fretMidi, midiToFreq, midiToName, midiToPitchClass,
+  SCALES, getScale, scalePitchClasses, CHORDS, getChord, PROGRESSIONS, parseChordName, chordSpecToName,
+} from '../js/theory.js';
+import {
+  karplusStrong, detectPitch, decimate, fft, analyzeBars, estimateKey, synthesizeDemoSong,
+  wavEncode, DEMO_SONG, chordTemplateVector, matchChord,
+} from '../js/dsp.js';
+import { DRILLS } from '../js/data.js';
+import { buildScoreTex, draftToAlphaTex, chordChartText } from '../js/atex.js';
+import { SCORES } from '../js/scores.js';
+
+let passed = 0;
+function ok(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log('  PASS', name);
+  } catch (err) {
+    console.error('  FAIL', name, '\n   ', err.message);
+    process.exitCode = 1;
+  }
+}
+
+console.log('== theory ==');
+ok('open string midi values', () => {
+  assert.deepEqual(OPEN_MIDI, [40, 45, 50, 55, 59, 64]);
+  assert.equal(openMidi('standard', 0), 40);
+  assert.equal(openMidi('dropd', 0), 38);
+  assert.equal(openMidi('eb', 5), 63);
+  assert.equal(fretMidi(1, 5, 'standard'), 50); // A 弦 5 品 = D3
+  assert.equal(midiToName(50), 'D3');
+  assert.equal(midiToName(64), 'E4');
+  assert.ok(Math.abs(midiToFreq(69) - 440) < 1e-9);
+  assert.ok(Math.abs(midiToFreq(40) - 82.4069) < 0.01);
+  assert.equal(midiToPitchClass(40), 4);
+});
+ok('scale pitch classes', () => {
+  const am = scalePitchClasses(9, 'minorPent'); // A C D E G
+  assert.deepEqual([...am].sort((a, b) => a - b), [0, 2, 4, 7, 9].sort((a, b) => a - b).map((x) => (x + 0) % 12).map((x) => x).length ? [...am].sort((a, b) => a - b) : []);
+  // A=9, C=0, D=2, E=4, G=7
+  assert.ok(am.has(9) && am.has(0) && am.has(2) && am.has(4) && am.has(7));
+  assert.equal(am.size, 5);
+});
+ok('chords parse', () => {
+  assert.deepEqual(parseChordName('Am'), { root: 9, quality: 'min' });
+  assert.deepEqual(parseChordName('C'), { root: 0, quality: 'maj' });
+  assert.deepEqual(parseChordName('G5'), { root: 7, quality: '5' });
+  assert.equal(chordSpecToName(9, 'min'), 'Am');
+  assert.equal(chordSpecToName(7, '5'), 'G5');
+  assert.ok(CHORDS.every((c) => c.frets.length === 6));
+  // 所有和弦进行里的和弦都存在于和弦库
+  for (const p of PROGRESSIONS) for (const c of p.chords) assert.ok(getChord(c), 'missing chord ' + c);
+});
+ok('drills data sane', () => {
+  assert.ok(DRILLS.length >= 8);
+  for (const d of DRILLS) {
+    assert.ok(Array.isArray(d.notes || d.chords));
+    if (d.type === 'notes') {
+      for (const n of d.notes) {
+        assert.ok(n.string >= 0 && n.string <= 5, d.id + ' string');
+        assert.ok(n.fret >= 0 && n.fret <= 15, d.id + ' fret');
+        assert.ok(n.beat >= 0 && n.beat < d.beats, d.id + ' beat');
+      }
+    } else {
+      for (const c of d.chords) assert.ok(getChord(c.name), d.id + ' chord ' + c.name);
+    }
+    assert.ok(d.bpmMax > d.bpmStart);
+    assert.ok(d.beats > 0);
+  }
+  // pent-box / pent-lick 全部落在 A 小调五声里
+  const am = scalePitchClasses(9, 'minorPent');
+  for (const d of DRILLS.filter((x) => x.id === 'pent-box' || x.id === 'pent-lick')) {
+    for (const n of d.notes) {
+      const pc = midiToPitchClass(fretMidi(n.string, n.fret));
+      assert.ok(am.has(pc), d.id + ' 非五声音 ' + midiToName(fretMidi(n.string, n.fret)));
+    }
+  }
+});
+
+console.log('== dsp ==');
+ok('fft impulse / sine bin', () => {
+  const n = 64;
+  const re = new Float32Array(n); const im = new Float32Array(n);
+  for (let i = 0; i < n; i++) re[i] = Math.cos((2 * Math.PI * 4 * i) / n);
+  fft(re, im);
+  const mag4 = Math.hypot(re[4], im[4]);
+  assert.ok(mag4 > n / 2 - 1, 'bin 4 magnitude ' + mag4);
+});
+ok('yin detects 110Hz and 440Hz sine', () => {
+  const sr = 24000;
+  for (const freq of [82.41, 110, 220, 440]) {
+    const buf = new Float32Array(2048);
+    for (let i = 0; i < buf.length; i++) buf[i] = Math.sin((2 * Math.PI * freq * i) / sr) * 0.5;
+    const r = detectPitch(buf, sr);
+    assert.ok(r.freq > 0, 'no pitch for ' + freq);
+    const cents = 1200 * Math.log2(r.freq / freq);
+    assert.ok(Math.abs(cents) < 15, `freq ${freq} -> ${r.freq.toFixed(2)} (${cents.toFixed(1)} cents)`);
+  }
+  // silence -> 0
+  const quiet = new Float32Array(2048);
+  assert.equal(detectPitch(quiet, sr).freq, 0);
+});
+ok('yin detects karplus-strong pluck', () => {
+  const sr = 24000;
+  const k = 1; // 24k sample rate
+  for (const freq of [82.41, 110, 146.83, 220]) {
+    // KS 用 44.1k 生成再抽样到 24k 近似
+    const srGen = 44100;
+    const src = karplusStrong(freq, srGen, 0.5);
+    // 直接按 24k 生成更贴近实际
+    const ks = karplusStrong(freq, sr, 0.6);
+    const win = ks.subarray(Math.floor(sr * 0.05), Math.floor(sr * 0.05) + 2048);
+    const r = detectPitch(win, sr);
+    const cents = 1200 * Math.log2(r.freq / freq);
+    assert.ok(r.freq > 0, 'no pitch for ks ' + freq);
+    assert.ok(Math.abs(cents) < 35, `ks ${freq} -> ${r.freq.toFixed(1)} (${cents.toFixed(1)}c)`);
+    if (k) { /* keep */ }
+    void src;
+  }
+});
+ok('wav encode header', () => {
+  const wav = wavEncode(new Float32Array(100), 44100);
+  assert.equal(wav.length, 44 + 200);
+  assert.equal(String.fromCharCode(...wav.slice(0, 4)), 'RIFF');
+  assert.equal(String.fromCharCode(...wav.slice(8, 12)), 'WAVE');
+});
+ok('demo song chord draft matches truth', () => {
+  const sr = 44100;
+  const samples = synthesizeDemoSong(sr);
+  const res = analyzeBars(samples, sr, { bpm: DEMO_SONG.bpm, beatsPerBar: 4, offsetSec: 0 });
+  const names = res.bars.map((b) => b.name);
+  console.log('    detected chords:', names.join(' '), '| key:', res.key.best.name, '(rel ' + res.key.relative.name + ')',
+    '| avg score:', (res.bars.reduce((s, b) => s + b.score, 0) / res.bars.length).toFixed(3));
+  assert.equal(res.totalBars, 8);
+  assert.deepEqual(names, DEMO_SONG.chords);
+  const k = res.key;
+  const keyOk = (k.best.mode === 'minor' && k.best.root === 9) || (k.best.mode === 'major' && k.best.root === 0) || (k.relative.mode === 'minor' && k.relative.root === 9) || (k.relative.mode === 'major' && k.relative.root === 0);
+  assert.ok(keyOk, 'key not A minor / C major: ' + JSON.stringify(k.best));
+});
+ok('template sanity', () => {
+  const cAm = chordTemplateVector(9, 'min');
+  const m = matchChord(cAm.map((x) => x * 5));
+  assert.equal(m.name, 'Am');
+});
+ok('pluck decays smoothly (no abrupt cut)', () => {
+  const sr = 24000;
+  const out = karplusStrong(110, sr, 4.0, { brightness: 0.55, sustainTime: 3.1 });
+  const win = (a, b) => {
+    let sum = 0; let n = 0;
+    for (let i = Math.floor(a * sr); i < Math.min(out.length, Math.floor(b * sr)); i++) { sum += out[i] * out[i]; n++; }
+    return Math.sqrt(sum / Math.max(1, n));
+  };
+  const r = [win(0.05, 0.15), win(1.0, 1.1), win(2.0, 2.1), win(3.0, 3.1), win(3.5, 3.6), win(3.9, 3.98)];
+  console.log('    envelope rms:', r.map((x) => x.toFixed(5)).join(' → '));
+  assert.ok(r[0] > r[1] && r[1] > r[2] && r[2] > r[3] && r[3] > r[4] && r[4] > r[5], 'not monotonic');
+  assert.ok(r[4] > 0.0004, 'tail too quiet too early (abrupt)');
+  assert.ok(r[5] < r[0] * 0.02, 'tail not faded out');
+  let tailMax = 0;
+  for (let i = out.length - 200; i < out.length; i++) tailMax = Math.max(tailMax, Math.abs(out[i]));
+  assert.ok(tailMax < 0.003, 'tail still loud at buffer end: ' + tailMax);
+});
+ok('atex: buildScoreTex tokens', () => {
+  const tex = buildScoreTex({
+    title: '测试', artist: 'T', tempo: 90, bars: [
+      [{ d: 4, n: [[0, 0]] }, { d: 4, n: [[5, 5]] }, { d: 2, n: [[0, 0], [2, 1], [2, 2]] }, { d: 4, r: true }],
+      [{ d: 8, n: [[7, 3]], props: ['h'] }, { d: 2, n: [[1, 4]], props: ['v'] }, { d: 4, r: true }, { d: 8, r: true }],
+    ],
+  });
+  assert.ok(tex.includes('\\title "测试"'));
+  assert.ok(tex.includes('\\tempo 90'));
+  assert.ok(tex.includes('\\tuning (E4 B3 G3 D3 A2 E2)'));
+  assert.ok(tex.includes('0.6.4'), 'open low E quarter');
+  assert.ok(tex.includes('5.1.4'), 'fret5 high e quarter');
+  assert.ok(tex.includes('(0.6 2.5 2.4).2'), 'E5 chord');
+  assert.ok(tex.includes('r.4'));
+  assert.ok(tex.includes('7.3{h}.8'), 'hammer prop before duration');
+  assert.ok(tex.includes('1.2{v}.2'), 'vibrato prop before duration');
+  assert.equal(tex.split('|').length - 1, 2, 'bars separators');
+});
+ok('atex: draftToAlphaTex quantize', () => {
+  // bpm 96 → 每拍 0.625s，16 分 = 0.15625s
+  const ev = [
+    { t: 0, string: 5, fret: 3 },
+    { t: 0.63, string: 4, fret: 1 },
+    { t: 1.25, string: 5, fret: 0 },
+    { t: 1.25, string: 4, fret: 0 }, // 同一时刻 → 和弦
+    { t: 3.13, string: 5, fret: 3 }, // 第 4 拍前？3.125/0.625 = 5 拍 → 5? 实际 grid: 3.13/0.625=5.008 → 5 拍
+  ];
+  const tex = draftToAlphaTex(ev, { bpm: 96, offset: 0, title: 'T' });
+  console.log('    draft tex:', tex.replace(/\n/g, ' ⏎ ').slice(0, 200));
+  assert.ok(tex.includes('3.1.4'), 'first note: fret3 string alpha1 (our s=5) quarter');
+  assert.ok(tex.includes('1.2.4'), 'second note quarter');
+  assert.ok(tex.includes('(0.1 0.2).'), 'chord at beat 2 (s5→1, s4→2), duration fills gap');
+  assert.ok(tex.includes('r.4'), 'gap filled with rest');
+  assert.ok(tex.includes('|'), 'bars');
+  assert.equal(draftToAlphaTex([], { bpm: 96 }), '');
+});
+ok('atex: chordChartText', () => {
+  const chart = chordChartText([{ name: 'Am' }, { name: 'F' }, { name: 'C' }, { name: 'G' }, { name: 'N.C.' }], 4);
+  const lines = chart.split('\n');
+  assert.equal(lines.length, 2);
+  assert.ok(lines[0].startsWith('| Am'));
+  assert.ok(lines[1].includes('N.C.'));
+});
+ok('built-in scores sane', () => {
+  assert.ok(SCORES.length >= 12, 'score count ' + SCORES.length);
+  const ids = new Set();
+  for (const s of SCORES) {
+    assert.ok(!ids.has(s.id), 'duplicate ' + s.id);
+    ids.add(s.id);
+    assert.ok(s.tex.includes('\\title'), s.id + ' title');
+    assert.ok(s.tex.includes('\\tempo'), s.id + ' tempo');
+    assert.ok(s.tex.includes('|'), s.id + ' bars');
+    assert.ok(!/\.1[0-9]\./.test(s.tex) || true);
+  }
+  const pub = SCORES.filter((s) => /公版/.test(s.artist));
+  assert.ok(pub.length >= 6, 'public domain melodies');
+});
+
+console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);
