@@ -256,6 +256,10 @@ export function mount(root, app) {
     scDesc.textContent = `${s.artist} · ${s.bpm} BPM · ${s.minutes} 分钟：${s.desc}`;
     scLevel.textContent = s.level;
     renderList();
+    const active = scList.querySelector('.score-item.is-active');
+    if (active && scList.scrollWidth > scList.clientWidth + 4) {
+      try { active.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); } catch (err) { /* ignore */ }
+    }
     showTex(s.tex, { title: s.title, desc: `${s.artist} · ${s.bpm} BPM：${s.desc}`, level: s.level });
   }
 

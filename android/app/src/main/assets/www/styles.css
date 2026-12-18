@@ -683,8 +683,12 @@ select:hover, .text-input:hover, .textarea:hover { border-color: color-mix(in sr
   .drill-list { display: flex; flex-wrap: wrap; gap: 10px 14px; }
   .drill-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .scores-layout { grid-template-columns: 1fr; }
-  .score-list { position: static; max-height: none; display: flex; flex-wrap: wrap; gap: 10px 14px; }
-  .score-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .score-list { position: static; max-height: none; display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 10px; padding: 10px; scrollbar-width: thin; }
+  .score-group { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; flex: none; }
+  .score-group-label { flex: none; padding: 0 2px; }
+  .score-item { flex: none; width: 168px; border: 1px solid var(--site-border); background: color-mix(in srgb, var(--site-bg) 35%, transparent); }
+  .score-item-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .score-item-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .score-scroll { max-height: 62vh; }
 }
 @media (max-width: 820px) {
