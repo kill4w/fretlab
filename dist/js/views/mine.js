@@ -197,7 +197,7 @@ export function mount(root, app) {
         <p class="hint">文件存在本机（IndexedDB）里，点按钮会跳到“曲库”的谱面查看器打开。</p>`;
     } else if (it.type === 'images') {
       const imgs = Array.isArray(it.images) ? it.images : [];
-      content = `<div class="fd-images">${imgs.map((u, i) => `<img loading="lazy" alt="谱图 ${i + 1}" src="${API}/api/image?url=${encodeURIComponent(u)}">`).join('')}</div>`;
+      content = `<div class="fd-images">${imgs.map((u, i) => `<img loading="lazy" class="tab-img" alt="谱图 ${i + 1}" src="${API}/api/image?url=${encodeURIComponent(u)}">`).join('')}</div>`;
     } else if (it.type === 'dictation') {
       const evs = Array.isArray(it.events) ? it.events : [];
       content = `<div class="toolbar"><button class="btn btn-accent btn-sm" type="button" data-draft-score="${esc(it.id)}">看六线谱 →</button></div>

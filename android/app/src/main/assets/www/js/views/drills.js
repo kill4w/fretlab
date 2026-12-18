@@ -33,6 +33,7 @@ export function mount(root, app) {
     finalMsg: '',
     frameCount: 0,
     countInLeft: 0,
+    liveSig: '',
   };
 
   root.innerHTML = `
@@ -274,9 +275,14 @@ export function mount(root, app) {
     } else if (ev.type === 'cycle') {
       state.display = { hit: 0, good: 0, early: 0, late: 0, miss: 0, total: colsOfCurrent().length };
       state.finalMsg = '';
+      state.liveSig = '';
       drMain.querySelectorAll('.note-dot').forEach((d) => { d.className = 'note-dot'; });
       if (drill.type === 'chords' && drill.grade === 'guide') {
         renderLive('跟弹中：注意每次换和弦时左手先到位，右手再扫弦。');
+      } else if (state.grading && isMicOn()) {
+        renderLive(); // 判定模式：立刻显示“命中 0/N …”实时计数
+      } else {
+        setLive(`<span class="live-main">开始！</span><span class="live-msg">跟弹中… 跟着白色光标一格一格弹${drill.grade === 'pitch' ? '（开麦克风判定可逐音检查）' : ''}</span>`);
       }
     } else if (ev.type === 'col') {
       if (state.prevCol >= 0) {
@@ -284,6 +290,10 @@ export function mount(root, app) {
       }
       drMain.querySelectorAll(`[data-col="${ev.idx}"]`).forEach((el) => el.classList.add('col-on'));
       state.prevCol = ev.idx;
+      const totalCols = colsOfCurrent().length;
+      if (drill.type === 'notes' && !(state.grading && isMicOn())) {
+        setLive(`<span class="live-main">跟弹中… 第 ${ev.idx + 1}/${totalCols} 个音</span>`);
+      }
       if (drill.type === 'chords') {
         const cols = colsOfCurrent();
         const name = cols[ev.idx] && cols[ev.idx].name;
@@ -401,15 +411,25 @@ export function mount(root, app) {
               }
             }
           }
-          if (cycle.gradingLive) {
-            // 更新实时命中数（不重建整行，简单刷新）
-            let h = 0, mis = 0;
-            for (const n of cycle.notes) { if (n.state === 'hit') h++; else if (n.state === 'miss') mis++; }
-            if (state.display) state.display.hit = h;
-            void mis; void pending;
-          } else {
-            cycle.gradingLive = true;
+          // 实时刷新命中/抢拍/拖拍/漏计数（数值有变化才动 DOM）
+          let hit = 0, good = 0, early = 0, late = 0, miss = 0;
+          for (const n of cycle.notes) {
+            if (n.state === 'hit') {
+              hit++;
+              if (n.judge === 'good') good++;
+              else if (n.judge === 'early') early++;
+              else late++;
+            } else if (n.state === 'miss') {
+              miss++;
+            }
           }
+          const sig = `${cycle.index}:${hit}:${good}:${early}:${late}:${miss}`;
+          if (sig !== state.liveSig) {
+            state.liveSig = sig;
+            state.display = { hit, good, early, late, miss, total: cycle.notes.length };
+            renderLive();
+          }
+          void pending;
           if (now > cycle.endTime + 0.34) finalizeCycle(cycle);
         }
       }

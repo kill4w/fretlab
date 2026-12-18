@@ -65,7 +65,7 @@ export function mount(root, app) {
           </div>
         </div>
         <div class="ref-tones" id="tnRefs"></div>
-        <p class="hint" id="tnMsg">调音时只留一根弦响，其余用手护住；点下面按钮可以听参考音。</p>
+        <p class="hint" id="tnMsg">调音时只留一根弦响、其余用手护住；手机麦克风靠近琴体（约 20~30cm）。读数做了中位数平滑，稍等半秒更稳；点下面按钮可以听参考音。</p>
       </section>
 
       <section class="card" id="tool-metronome">
@@ -132,7 +132,7 @@ export function mount(root, app) {
           <span class="rec-status" id="recStatus">还没开始。点“开始录音”会自动请求麦克风权限。</span>
         </div>
         <div class="rec-list" id="recList"><p class="hint">还没有录音。</p></div>
-        <p class="hint">录音是 WAV 格式，存在浏览器本地（IndexedDB），换设备/清数据会丢；时长上限 10 分钟。</p>
+        <p class="hint">录音录的是手机的“音频输入”：用自带麦克风录到的是外放的声音；把效果器 / 声卡的音频输出接到手机（USB 数据口，或走 3.5mm 输入），再到上面「输入设备」里选中它，就能把效果器调好的音色直接录下来（开监听时录的是加过 App 音色的“湿声”，关监听录的是输入原声）。录音是 WAV，存在本机，上限 10 分钟。</p>
       </section>
     </div>
   `;
@@ -226,29 +226,61 @@ export function mount(root, app) {
     rerender();
   });
 
+  let tnFrame = 0;
+  let tnHistory = []; // 最近几次有效读数（音高的 MIDI 值），取中位数抗抖
+  let tnTargetMidi = null;
+
+  function tnSetIdle() {
+    if (tnNote.textContent !== '--' && tnFrame % 20 === 0) {
+      // 保持上一次大字短暂停留，避免闪烁
+    }
+    tnCents.textContent = '拨响一根弦…';
+  }
+
   function tunerTick() {
     if (!isMicOn()) return;
-    const frame = readMicFrameDecimated();
+    tnFrame++;
+    if (tnFrame % 2 !== 0) {
+      tnRaf = requestAnimationFrame(tunerTick);
+      return;
+    }
+    const frame = readMicFrameDecimated(); // 4096 点 @ 24kHz（约 170ms 窗口）
     if (frame) {
       const sr = getMicSampleRate() / 2;
-      const res = detectPitch(frame, sr, { minFreq: 70, maxFreq: 1100 });
-      if (res.freq > 0 && res.clarity > 0.55) {
+      const res = detectPitch(frame, sr, { minFreq: 70, maxFreq: 1000, threshold: 0.12, silenceRms: 0.005 });
+      if (res.freq > 0 && res.clarity > 0.6) {
         const m = freqToMidi(res.freq);
-        const nearest = Math.round(m);
-        const cents = Math.round((m - nearest) * 100);
+        tnHistory.push(m);
+        if (tnHistory.length > 7) tnHistory.shift();
+        const sorted = [...tnHistory].sort((a, b) => a - b);
+        const med = sorted[Math.floor(sorted.length / 2)];
+        const nearest = Math.round(med);
+        const cents = Math.round((med - nearest) * 100);
         const clamped = clamp(cents, -50, 50);
-        tnNote.textContent = midiToName(nearest);
-        tnNote.className = 'tuner-note ' + (Math.abs(cents) <= 5 ? 'is-good' : Math.abs(cents) <= 15 ? 'is-near' : 'is-off');
-        tnCents.textContent = Math.abs(cents) <= 5 ? `准！偏差 ${cents > 0 ? '+' : ''}${cents} 音分` : `${cents > 0 ? '偏高' : '偏低'} ${Math.abs(cents)} 音分`;
-        tnNeedle.style.transform = `rotate(${(clamped / 50) * 46}deg)`;
-        // 高亮对应空弦
-        const tuning = tnTuning.value;
-        tnRefs.querySelectorAll('.ref-btn').forEach((b) => {
-          const os = Number(b.dataset.string);
-          b.classList.toggle('is-target', openMidi(tuning, os) === nearest);
-        });
+        const acc = Math.abs(cents);
+        if (tnTargetMidi !== nearest || acc <= 3 || tnFrame % 4 === 0) {
+          tnNote.textContent = midiToName(nearest);
+          tnNote.className = 'tuner-note ' + (acc <= 3 ? 'is-good' : acc <= 10 ? 'is-near' : 'is-off');
+          tnCents.textContent = acc <= 3
+            ? `很准！偏差 ${cents > 0 ? '+' : ''}${cents} 音分`
+            : `${cents > 0 ? '偏高' : '偏低'} ${acc} 音分（${cents > 0 ? '往松拧一点' : '往紧拧一点'}）`;
+          tnNeedle.style.transform = `rotate(${(clamped / 50) * 46}deg)`;
+          tnTargetMidi = nearest;
+          const tuning = tnTuning.value;
+          tnRefs.querySelectorAll('.ref-btn').forEach((b) => {
+            const os = Number(b.dataset.string);
+            b.classList.toggle('is-target', openMidi(tuning, os) === nearest);
+          });
+        }
       } else {
-        tnCents.textContent = '拨响一根弦…';
+        tnHistory.length = 0;
+        if (tnTargetMidi !== null) {
+          tnTargetMidi = null;
+          tnNote.textContent = '--';
+          tnNote.className = 'tuner-note';
+          tnNeedle.style.transform = 'rotate(0deg)';
+        }
+        tnSetIdle();
       }
     }
     tnRaf = requestAnimationFrame(tunerTick);
@@ -258,6 +290,8 @@ export function mount(root, app) {
     if (isMicOn()) {
       cancelAnimationFrame(tnRaf);
       stopMic();
+      tnHistory = [];
+      tnTargetMidi = null;
       tnMicBtn.textContent = '开启麦克风';
       tnNote.textContent = '--';
       tnNote.className = 'tuner-note';
@@ -270,9 +304,12 @@ export function mount(root, app) {
       tnMicBtn.disabled = true;
       await enableMic();
       tnMicBtn.textContent = '关闭麦克风';
-      tnMsg.textContent = '麦克风已开启：一次只拨响一根弦，看指针往哪边偏。';
+      tnMsg.textContent = '麦克风已开启：手机麦克风靠近琴体，一次只拨响一根弦，看指针往哪边偏。';
       tnMicBtn.disabled = false;
       cancelAnimationFrame(tnRaf);
+      tnHistory = [];
+      tnTargetMidi = null;
+      tnFrame = 0;
       tunerTick();
     } catch (err) {
       tnMicBtn.disabled = false;

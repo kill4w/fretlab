@@ -153,7 +153,7 @@ export async function enableMic() {
   }
   micSource = c.createMediaStreamSource(micStream);
   micAnalyser = c.createAnalyser();
-  micAnalyser.fftSize = 4096;
+  micAnalyser.fftSize = 8192; // 约 170ms 窗口：低音弦（82Hz）也有足够周期，音高更准
   micAnalyser.smoothingTimeConstant = 0;
   micSource.connect(micAnalyser);
   return micSource;

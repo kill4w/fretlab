@@ -182,8 +182,8 @@ export function mount(root, app) {
         <pre class="tab-pre" tabindex="0">${esc(d.text || '')}</pre>`;
     } else if (d.kind === 'images') {
       const imgs = Array.isArray(d.images) ? d.images : [];
-      body = `<div class="fd-meta-line">${esc(SOURCE_LABEL[d.source] || d.source || '')} · 图片谱 ${imgs.length} 张</div>
-        <div class="fd-images">${imgs.map((u, i) => `<img loading="lazy" alt="谱图 ${i + 1}" src="${API}/api/image?url=${encodeURIComponent(u)}">`).join('')}</div>`;
+      body = `<div class="fd-meta-line">${esc(SOURCE_LABEL[d.source] || d.source || '')} · 图片谱 ${imgs.length} 张 · 点图片全屏看，可缩放/长按保存</div>
+        <div class="fd-images">${imgs.map((u, i) => `<img loading="lazy" class="tab-img" alt="谱图 ${i + 1}" src="${API}/api/image?url=${encodeURIComponent(u)}">`).join('')}</div>`;
     } else {
       const files = Array.isArray(d.files) ? d.files : [];
       body = `<div class="fd-meta-line">${esc(SOURCE_LABEL[d.source] || d.source || '')}${d.artist ? ' · ' + esc(d.artist) : ''}</div>

@@ -7,6 +7,7 @@ import * as studio from './views/studio.js';
 import * as finder from './views/finder.js';
 import * as lessons from './views/lessons.js';
 import * as mine from './views/mine.js';
+import { initLightbox } from './lightbox.js';
 
 const VIEWS = {
   practice: { label: '练习台', mod: practice },
@@ -79,4 +80,5 @@ window.addEventListener('beforeunload', () => store.flushPractice());
 setInterval(() => store.flushPractice(), 20000);
 document.addEventListener('visibilitychange', () => { if (document.hidden) store.flushPractice(); });
 
+initLightbox();
 show(parseHash());

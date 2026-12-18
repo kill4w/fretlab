@@ -28,7 +28,8 @@ export function mount(root, app) {
             <button class="btn btn-accent btn-sm lesson-go" type="button"
               data-view="${esc(l.action.view)}"
               data-tool="${esc(l.action.tool || '')}"
-              data-drill="${esc(l.action.drill || '')}">${esc(l.action.label)} →</button>
+              data-drill="${esc(l.action.drill || '')}"
+              data-score-id="${esc(l.action.scoreId || '')}">${esc(l.action.label)} →</button>
           </div>
         </details>
       `).join('')}
@@ -40,6 +41,7 @@ export function mount(root, app) {
       const params = {};
       if (btn.dataset.tool) params.tool = btn.dataset.tool;
       if (btn.dataset.drill) params.drill = btn.dataset.drill;
+      if (btn.dataset.scoreId) params.scoreId = btn.dataset.scoreId;
       app.navigate(btn.dataset.view, Object.keys(params).length ? params : null);
     });
   });
