@@ -34,6 +34,8 @@ public final class LocalServer {
     /** GitHub 仓库（用于 App 内检查更新） */
     public static final String GITHUB_OWNER = "kill4w";
     public static final String GITHUB_REPO = "fretlab";
+    /** 备用更新源：自己发布的公开站点（国内可直连，杭州/国内 CDN），GitHub 连不上时自动切这里 */
+    public static final String SITE_BASE = "https://fretlab-5gp9ak1rbxj.qoder.zone";
 
     public interface UpdateListener {
         void onUpdateReady();
@@ -42,8 +44,8 @@ public final class LocalServer {
     private final Context appContext;
     private final AssetManager assets;
     private final UpdateListener updateListener;
-    private String versionName = "1.2";
-    private int versionCode = 3;
+    private String versionName = "1.3";
+    private int versionCode = 4;
     private ServerSocket serverSocket;
     private Thread acceptThread;
     private ExecutorService pool;
@@ -293,12 +295,34 @@ public final class LocalServer {
                 return;
             }
             if ("/api/app/update-check".equals(rel)) {
-                if (GITHUB_OWNER.isEmpty() || GITHUB_REPO.isEmpty()) {
-                    sendJson(out, 200, new JSONObject().put("ok", false).put("error", "update_not_configured")
-                            .put("message", "尚未配置 GitHub 仓库（GITHUB_OWNER）"), null);
-                    return;
+                String force = param(req.query, "source");
+                JSONObject result = null;
+                Exception ghErr = null;
+                if (!"site".equals(force) && !GITHUB_OWNER.isEmpty() && !GITHUB_REPO.isEmpty()) {
+                    try {
+                        result = Crawler.checkGithubUpdate(GITHUB_OWNER, GITHUB_REPO, versionName);
+                        result.put("source", "github");
+                    } catch (Exception e) {
+                        ghErr = e;
+                    }
                 }
-                sendJson(out, 200, Crawler.checkGithubUpdate(GITHUB_OWNER, GITHUB_REPO, versionName), null);
+                if (result == null) {
+                    try {
+                        result = Crawler.checkSiteUpdate(SITE_BASE, versionName);
+                        if (ghErr != null) result.put("note", "GitHub 连不上，已改用备用更新源");
+                    } catch (Exception e2) {
+                        String msg = ghErr != null
+                                ? "GitHub 和备用更新站点都连不上，请检查手机网络"
+                                : "备用更新站点连不上，请检查手机网络";
+                        JSONObject o = new JSONObject();
+                        o.put("ok", false);
+                        o.put("error", "update_check_failed");
+                        o.put("message", msg);
+                        sendJson(out, 502, o, null);
+                        return;
+                    }
+                }
+                sendJson(out, 200, result, null);
                 return;
             }
             if ("/api/app/update-download".equals(rel)) {

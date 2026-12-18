@@ -157,11 +157,12 @@ export function mount(root, app) {
         try { j = await r.json(); } catch (err) { /* ignore */ }
         if (!r.ok || !j || j.ok !== true) throw new Error((j && (j.message || j.error)) || ('HTTP ' + r.status));
         if (!j.hasUpdate) {
-          upMsg.textContent = `已是最新版本（v${j.currentVersion}）。`;
+          upMsg.textContent = `已是最新版本（v${j.currentVersion}）。` + (j.note ? ' ' + j.note : '');
           return;
         }
         latestAssetUrl = j.apkUrl || '';
         upMsg.innerHTML = '发现新版本 ' + esc(j.latestVersion || '') + '（当前 v' + esc(j.currentVersion || '') + '）' +
+          (j.note ? '<br><span class="hint">' + esc(j.note) + '</span>' : '') +
           (j.notes ? '<pre class="update-pre">' + esc(j.notes) + '</pre>' : '');
         doBtn.hidden = !latestAssetUrl;
         doBtn.disabled = false;

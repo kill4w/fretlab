@@ -552,6 +552,7 @@ public final class Crawler {
         JSONObject out = new JSONObject();
         out.put("ok", true);
         out.put("currentVersion", currentVersion);
+        out.put("source", "github");
         if (code == 404) {
             // 还没有发布任何 Release
             out.put("hasUpdate", false);
@@ -597,17 +598,44 @@ public final class Crawler {
         return out;
     }
 
-    /** 下载新版 APK：先直连 GitHub；网络不通时（如国内直连 github.com 失败）自动改走 gh-proxy 中继 */
+    /** 备用更新源：自家站点的 update.json（GitHub 被网络挡住时用） */
+    public static JSONObject checkSiteUpdate(String siteBase, String currentVersion) throws Exception {
+        String url = siteBase + "/update.json?ts=" + System.currentTimeMillis();
+        HttpResult r = fetch(url, 8000, null, false);
+        if (r.status != 200) throw new Exception("HTTP " + r.status);
+        JSONObject m = new JSONObject(r.text);
+        String latest = m.optString("version", "");
+        String apkPath = m.optString("apkPath", "/download/FretLab.apk");
+        if (!apkPath.startsWith("/")) apkPath = "/" + apkPath;
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("currentVersion", currentVersion);
+        out.put("latestVersion", latest);
+        out.put("hasUpdate", !latest.isEmpty() && !latest.equals(currentVersion));
+        out.put("notes", m.optString("notes", ""));
+        out.put("apkUrl", siteBase + apkPath);
+        out.put("size", m.optLong("size", 0));
+        out.put("source", "site");
+        return out;
+    }
+
+    private static boolean isAllowedUpdateHost(String h) {
+        return isGithubDownloadHost(h) || "qoder.zone".equals(h) || h.endsWith(".qoder.zone");
+    }
+
+    /** 下载新版 APK：GitHub 直连失败自动走 gh-proxy 中继；自家站点源直接下 */
     public static long downloadUpdateApk(String url, java.io.File dest) throws Exception {
         if (url == null || !url.toLowerCase(Locale.ROOT).startsWith("https://")) {
             throw new CrawlerError("invalid_update_url", 400, "更新地址必须是 https");
         }
         String h0 = hostOf(url);
-        if (h0.isEmpty() || !(("github.com".equals(h0) || h0.endsWith(".github.com") || h0.endsWith(".githubusercontent.com")))) {
-            throw new CrawlerError("invalid_update_url", 400, "只允许从 GitHub 下载更新");
+        boolean isSite = "qoder.zone".equals(h0) || h0.endsWith(".qoder.zone");
+        boolean isGithub = "github.com".equals(h0) || h0.endsWith(".github.com") || h0.endsWith(".githubusercontent.com");
+        if (h0.isEmpty() || (!isGithub && !isSite)) {
+            throw new CrawlerError("invalid_update_url", 400, "只允许从 GitHub 或自家更新站点下载更新");
         }
         Exception lastErr = null;
-        String[] candidates = {url, "https://gh-proxy.com/" + url};
+        String[] candidates = isGithub ? new String[]{url, "https://gh-proxy.com/" + url} : new String[]{url};
         for (String cand : candidates) {
             try {
                 long size = downloadOnce(cand, dest);
@@ -652,7 +680,7 @@ public final class Crawler {
                 if (loc == null) throw new Exception("redirect without location");
                 String next = new URL(new URL(current), loc).toString();
                 String nh = hostOf(next);
-                if (nh.isEmpty() || !isGithubDownloadHost(nh)) throw new CrawlerError("invalid_update_url", 400, "跳转到了非 GitHub 域名");
+                if (nh.isEmpty() || !isAllowedUpdateHost(nh)) throw new CrawlerError("invalid_update_url", 400, "跳转到了非更新域名");
                 current = next;
                 continue;
             }
