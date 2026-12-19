@@ -12,7 +12,7 @@ import { draftToAlphaTex, chordChartText } from '../atex.js';
 import {
   renderSheetCanvas, canvasToPngBytes, canvasToJpegBytes, buildImagePdf, quantizeNotesToBeats,
 } from '../sheet.js';
-import { runBasicPitch, bpNotesToTab } from '../aiTranscribe.js';
+import { runBasicPitch, bpNotesToTab, warmupBasicPitch } from '../aiTranscribe.js';
 import { fretboardSVG, bindFretboardClicks, chordDiagramSVG } from '../fretboard.js';
 import * as store from '../store.js';
 import * as fileStore from '../fileStore.js';
@@ -87,6 +87,7 @@ export function mount(root, app) {
         </label>
         <button class="btn btn-accent btn-sm" id="stAnalyzeBtn" type="button">重新分析</button>
         <button class="btn btn-sm" id="stAutoBpm" type="button" title="按当前片段自动测 BPM 并自动对齐第 1 小节起点">自动测速 + 对齐起点</button>
+        <span class="bpm-cands" id="stBpmCands"></span>
         <button class="btn btn-sm" id="stAlignBtn" type="button" title="把当前播放位置当作第 1 小节起点">当前位置 = 第 1 小节起点</button>
         <span class="st-key" id="stKey">调性：--</span>
       </div>
@@ -274,6 +275,9 @@ export function mount(root, app) {
     $('#stStems').hidden = false;
     resetMelody();
     resetStems();
+    if (stBpmCands) stBpmCands.innerHTML = '';
+    // 切歌后趁空闲预热 AI 模型（TFJS + Basic Pitch），第一次点“AI 扒谱”就不用干等十来秒
+    setTimeout(() => { warmupBasicPitch().catch(() => { /* 预热失败不影响手动使用 */ }); }, 1200);
     updateAbLabel();
     updateSpeedUi();
     updatePlayBtn();
@@ -693,6 +697,14 @@ export function mount(root, app) {
 
   stAnalyzeBtn.addEventListener('click', runAnalysis);
   const stAutoBpm = $('#stAutoBpm');
+  const stBpmCands = $('#stBpmCands');
+  stBpmCands.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-bpm]');
+    if (!b) return;
+    stBpm.value = b.dataset.bpm;
+    msg(`已改用候选 ${b.dataset.bpm} BPM，重新分析中…`);
+    runAnalysis();
+  });
   stAutoBpm.addEventListener('click', () => {
     if (!st.samples) return;
     const ra = (st.abA != null && st.abB != null) ? Math.min(st.abA, st.abB) : clamp(st.offset, 0, Math.max(0, st.duration - 2));
@@ -707,7 +719,9 @@ export function mount(root, app) {
         st.bpm = clamp(Math.round(r.bpm), 40, 220);
         stBpm.value = String(st.bpm);
         st.offset = clamp(Math.round(r.offsetSec * 1000) / 1000, 0, Math.max(0, st.duration - 0.2));
-        msg(`自动测速：约 ${r.bpm} BPM（置信度 ${Math.round(r.confidence * 100)}%；候选 ${r.candidates.slice(0, 3).join(' / ')}），第 1 小节起点对齐到 ${fmtTimeMs(st.offset)}。不准可手动改 BPM 再点“重新分析”。`);
+        const cands = (r.candidates && r.candidates.length ? r.candidates : [r.bpm]).slice(0, 4);
+        stBpmCands.innerHTML = cands.map((b) => `<button type="button" class="preset-chip${Math.abs(b - r.bpm) < 0.05 ? ' is-active' : ''}" data-bpm="${b}" title="点一下改用这个候选 BPM 重新分析">${b}</button>`).join('');
+        msg(`自动测速：约 ${r.bpm} BPM（置信度 ${Math.round(r.confidence * 100)}%；候选 ${cands.join(' / ')}，可点旁边小按钮切换），第 1 小节起点对齐到 ${fmtTimeMs(st.offset)}。`);
         runAnalysis();
       } catch (err) {
         msg('自动测速失败：' + (err && err.message ? err.message : err));
@@ -921,9 +935,10 @@ export function mount(root, app) {
         resumeAudio();
         if (st.samples) {
           const seekTo = Math.max(0, n.t - 0.35);
+          const rate = audioEl.playbackRate || 1;
           audioEl.currentTime = seekTo;
           audioEl.play().catch(() => {});
-          pluck(openMidi('standard', n.string) + n.fret, { when: 0.95, gain: 0.95 });
+          pluck(openMidi('standard', n.string) + n.fret, { when: 0.05 + 0.8 / rate, gain: 0.95 });
           msg(`A/B 对照：先放原曲 ${fmtTimeMs(seekTo)} 附近约 0.8 秒，再弹识别结果 ${noteDisplay(n.midi)}（${STRING_LABELS[n.string]} ${n.fret} 品）—— 听听像不像同一个音；不像就改弦/品或删掉。`);
         } else {
           pluck(openMidi('standard', n.string) + n.fret, { gain: 0.9 });
@@ -1038,6 +1053,31 @@ export function mount(root, app) {
     afterNotesChange();
   }
 
+  function filterMono(notes) {
+    if (!notes || !notes.length) return [];
+    const best = new Map();
+    for (const n of notes) {
+      const key = Math.round(n.t * 100) / 100;
+      const old = best.get(key);
+      if (!old || (n.amp || 0) > (old.amp || 0)) best.set(key, n);
+    }
+    return [...best.values()].sort((x, y) => x.t - y.t);
+  }
+
+  // 切换“复音 / 单旋律”时不用重跑模型：用上一次 AI 的完整复音结果即时过滤
+  stAiMode.addEventListener('change', () => {
+    if (!st.melody || st.melody.source !== 'ai' || !Array.isArray(st.melody.poly)) return;
+    const mono = stAiMode.value === 'mono';
+    const poly = st.melody.poly;
+    const notes = mono ? filterMono(poly) : poly.slice();
+    setMelodyResult(notes, {
+      startT: st.melody.startT, endT: st.melody.endT, source: 'ai', rawCount: st.melody.rawCount, poly,
+    });
+    msg(mono
+      ? `已切到单旋律模式（每个起音只留最强音）：${poly.length} → ${notes.length} 个音，无需重新识别。`
+      : `已切回复音模式（和弦 / 多音）：${notes.length} 个音，无需重新识别。`);
+  });
+
   function startAiTranscribe() {
     if (!st.samples || aiRunning) return;
     st.bpm = clamp(Number(stBpm.value) || 96, 40, 220);
@@ -1048,7 +1088,7 @@ export function mount(root, app) {
     aiRunning = true;
     stAiBtn.disabled = true;
     stMelBtn.disabled = true;
-    stMelInfo.textContent = '正在加载 AI 模型（Basic Pitch 首次约 1~2 秒）…';
+    stMelInfo.textContent = '正在加载 AI 模型（已预热，通常一两秒内就绪）…';
     msg('AI 扒谱：正在加载离线模型…');
     setTimeout(async () => {
       try {
@@ -1063,24 +1103,16 @@ export function mount(root, app) {
         const ampThresh = Number(stAiSens.value) || 0.32;
         const res = bpNotesToTab(raw, { ampThresh, offset: a });
         const ms = Math.round(performance.now() - t0);
-        let notes = res.tabEvents;
-        if (monoMode && notes.length) {
-          const best = new Map();
-          for (const n of notes) {
-            const key = Math.round(n.t * 100) / 100;
-            const old = best.get(key);
-            if (!old || (n.amp || 0) > (old.amp || 0)) best.set(key, n);
-          }
-          notes = [...best.values()].sort((x, y) => x.t - y.t);
-        }
-        setMelodyResult(notes, { startT: a, endT: b, source: 'ai', rawCount: raw.length });
+        const poly = res.tabEvents;
+        const notes = monoMode ? filterMono(poly) : poly;
+        setMelodyResult(notes, { startT: a, endT: b, source: 'ai', rawCount: raw.length, poly });
         if (!notes.length) {
           stMelInfo.textContent = `AI 在 ${fmtTimeMs(a)}–${fmtTimeMs(b)} 没识别出音符（原始候选 ${raw.length} 个都被当作杂音滤掉了）。把灵敏度调成“宽松”再试，或换一段更清晰的片段。`;
           msg('AI 没识别到音符：试试“宽松”灵敏度或换片段。');
         } else {
           const names = notes.slice(0, 12).map((n) => midiToName(n.midi)).join(' ');
           const filtered = raw.length > notes.length ? `，已滤掉 ${raw.length - notes.length} 个碎片/泛音` : '';
-          stMelInfo.textContent = `AI 识别到 ${notes.length} 个音${monoMode ? '（单旋律：每拍只留最强音）' : ''}（片段 ${fmtTimeMs(a)}–${fmtTimeMs(b)}，耗时 ${(ms / 1000).toFixed(1)} 秒${filtered}${trimmed ? `；超过 ${AI_MAX_SEC} 秒只取了前 ${AI_MAX_SEC} 秒，后面的可以设 AB 分段扒` : ''}）：${names}${notes.length > 12 ? ' …' : ''} —— 建议先“试听识别结果”或逐音点 ▶ 核对。`;
+          stMelInfo.textContent = `AI 识别到 ${notes.length} 个音${monoMode ? '（单旋律：每拍只留最强音）' : ''}（片段 ${fmtTimeMs(a)}–${fmtTimeMs(b)}，耗时 ${(ms / 1000).toFixed(1)} 秒${filtered}${trimmed ? `；超过 ${AI_MAX_SEC} 秒只取了前 ${AI_MAX_SEC} 秒，后面的可以设 AB 分段扒` : ''}）：${names}${notes.length > 12 ? ' …' : ''} —— 建议先“试听识别结果”或逐音点 ▶ 核对；旁边“结果模式”可秒切单旋律/复音，不用重跑。`;
           msg('AI 扒谱完成：可在下面列表逐音点 ▶ 对照原曲，或“生成六线谱” / “生成乐谱图”。');
         }
       } catch (err) {
@@ -1288,6 +1320,13 @@ export function mount(root, app) {
     if (!rr.ok) throw new Error('读取音轨失败 HTTP ' + rr.status);
     const buf = await rr.arrayBuffer();
     stemsState.raw[id] = buf;
+    // 整首轨道的原始 WAV 很大：只留最近 2 条，避免试听/切换把 6 条轨全堆在内存里
+    const rk = Object.keys(stemsState.raw);
+    if (rk.length > 2) {
+      for (const k of rk) {
+        if (k !== id && k !== stemsState.current) { delete stemsState.raw[k]; break; }
+      }
+    }
     return buf;
   }
 

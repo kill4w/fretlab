@@ -649,6 +649,10 @@ select:hover, .text-input:hover, .textarea:hover { border-color: color-mix(in sr
 .tone-params .field input[type="range"] { width: 84px; }
 .tone-params b { min-width: 46px; display: inline-block; text-align: right; font-family: var(--font-mono); }
 
+/* ---------- 扒歌室：自动测速候选 BPM 小按钮 ---------- */
+.bpm-cands { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.bpm-cands .preset-chip { padding: 3px 9px; font-size: 12px; }
+
 /* ---------- 扒歌室：扒谱结果编辑 & 分轨 ---------- */
 .mel-edit-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0 4px; }
 .mel-edit-title { font-size: 14px; }

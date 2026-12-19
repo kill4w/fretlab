@@ -166,11 +166,7 @@ let bpClass = null;
 let bpModelUrl = null;
 let bpInst = null;
 
-/** 浏览器端：加载离线 Basic Pitch 模块、模型并识别一段音频。返回原始音符数组（相对片段秒数）。 */
-export async function runBasicPitch(samples, sampleRate, opts = {}) {
-  const startSec = opts.startSec == null ? 0 : Math.max(0, opts.startSec);
-  const endSec = opts.endSec == null ? samples.length / sampleRate : Math.min(samples.length / sampleRate, opts.endSec);
-  if (!(endSec > startSec + 0.1)) throw new Error('片段太短（至少 0.3 秒）');
+async function ensureBp() {
   if (!bpPromise) {
     bpPromise = import('../../vendor/basicpitch/basicpitch.min.mjs').then((mod) => {
       bpClass = mod.BasicPitch;
@@ -183,6 +179,20 @@ export async function runBasicPitch(samples, sampleRate, opts = {}) {
   }
   const mod = await bpPromise;
   if (!bpInst) bpInst = new bpClass(bpModelUrl);
+  return mod;
+}
+
+/** 空闲时预热（提前加载 TFJS + 模型；第一次点“AI 扒谱”就不用干等十来秒） */
+export async function warmupBasicPitch() {
+  await ensureBp();
+}
+
+/** 浏览器端：加载离线 Basic Pitch 模块、模型并识别一段音频。返回原始音符数组（相对片段秒数）。 */
+export async function runBasicPitch(samples, sampleRate, opts = {}) {
+  const startSec = opts.startSec == null ? 0 : Math.max(0, opts.startSec);
+  const endSec = opts.endSec == null ? samples.length / sampleRate : Math.min(samples.length / sampleRate, opts.endSec);
+  if (!(endSec > startSec + 0.1)) throw new Error('片段太短（至少 0.3 秒）');
+  const mod = await ensureBp();
   const resampled = resampleLinear(samples, sampleRate, BP_SAMPLE_RATE, startSec, endSec);
   const frames = [];
   const onsets = [];
