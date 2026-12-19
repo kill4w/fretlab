@@ -204,51 +204,68 @@ export function canvasToJpegBytes(canvas) {
 }
 
 /**
- * 把一张 JPEG 图片包成单页 PDF（页面宽 595pt，按图比例定高）。
- * 最小 PDF 1.4：Catalog / Pages / Page / Image XObject(DCTDecode) / Contents。
+ * 把若干张 JPEG 页面包成多页 PDF（每页宽 595.28pt，按图比例定高）。
+ * pages: [{ jpegBytes, w, h }]
  */
-export function buildImagePdf(jpegBytes, imgW, imgH) {
+export function buildMultiPagePdf(pages) {
+  const list = (pages || []).filter((p) => p && p.jpegBytes && p.jpegBytes.length);
+  if (!list.length) throw new Error('没有可导出的页面');
   const pageW = 595.28;
-  const pageH = Math.round(pageW * (imgH / imgW) * 100) / 100;
   const enc = new TextEncoder();
   const parts = [];
   let len = 0;
   const push = (u8) => { parts.push(u8); len += u8.length; };
   const pushStr = (s) => push(enc.encode(s));
   pushStr('%PDF-1.4\n');
-  const offsets = [0];
+  const totalObjs = 2 + list.length * 3;
+  const offsets = new Array(totalObjs + 1).fill(0);
   const startObj = (n) => { offsets[n] = len; pushStr(`${n} 0 obj\n`); };
   const endObj = () => pushStr('\nendobj\n');
 
   startObj(1);
   pushStr('<< /Type /Catalog /Pages 2 0 R >>');
   endObj();
+  const kids = list.map((_, i) => `${3 + i * 3} 0 R`).join(' ');
   startObj(2);
-  pushStr('<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+  pushStr(`<< /Type /Pages /Kids [${kids}] /Count ${list.length} >>`);
   endObj();
-  startObj(3);
-  pushStr(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] /Resources << /XObject << /Im0 4 0 R >> /ProcSet [/PDF /ImageC] >> /Contents 5 0 R >>`);
-  endObj();
-  startObj(4);
-  pushStr(`<< /Type /XObject /Subtype /Image /Width ${imgW} /Height ${imgH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`);
-  push(jpegBytes);
-  pushStr('\nendstream');
-  endObj();
-  const content = `q ${pageW} 0 0 ${pageH} 0 0 cm /Im0 Do Q`;
-  startObj(5);
-  pushStr(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
-  endObj();
+  list.forEach((p, i) => {
+    const pageObj = 3 + i * 3;
+    const imgObj = 4 + i * 3;
+    const contObj = 5 + i * 3;
+    const pageH = Math.round(pageW * (p.h / p.w) * 100) / 100;
+    startObj(pageObj);
+    pushStr(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] /Resources << /XObject << /Im0 ${imgObj} 0 R >> /ProcSet [/PDF /ImageC] >> /Contents ${contObj} 0 R >>`);
+    endObj();
+    startObj(imgObj);
+    pushStr(`<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpegBytes.length} >>\nstream\n`);
+    push(p.jpegBytes);
+    pushStr('\nendstream');
+    endObj();
+    const content = `q ${pageW} 0 0 ${pageH} 0 0 cm /Im0 Do Q`;
+    startObj(contObj);
+    pushStr(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+    endObj();
+  });
 
   const xrefPos = len;
-  let xref = 'xref\n0 6\n0000000000 65535 f \n';
-  for (let i = 1; i <= 5; i++) xref += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  let xref = `xref\n0 ${totalObjs + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= totalObjs; i++) xref += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
   pushStr(xref);
-  pushStr(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`);
+  pushStr(`trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`);
 
   const out = new Uint8Array(len);
   let o = 0;
   for (const p of parts) { out.set(p, o); o += p.length; }
   return out;
+}
+
+/**
+ * 把一张 JPEG 图片包成单页 PDF（页面宽 595pt，按图比例定高）。
+ * 最小 PDF 1.4：Catalog / Pages / Page / Image XObject(DCTDecode) / Contents。
+ */
+export function buildImagePdf(jpegBytes, imgW, imgH) {
+  return buildMultiPagePdf([{ jpegBytes, w: imgW, h: imgH }]);
 }
 
 /** 把听写/自动扒出来的音符事件（含 t 秒）量化到拍网格，给乐谱图用 */

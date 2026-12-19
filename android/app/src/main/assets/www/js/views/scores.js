@@ -2,6 +2,8 @@
 import { SCORES, getScore } from '../scores.js';
 import * as store from '../store.js';
 import * as fileStore from '../fileStore.js';
+import { buildMultiPagePdf } from '../sheet.js';
+import { exportScoreToJpegPages } from '../scoreExport.js';
 import { esc, uid, clamp } from '../util.js';
 
 let alphaTabPromise = null;
@@ -63,6 +65,7 @@ export function mount(root, app) {
           <button class="btn btn-accent btn-sm" id="scPlay" type="button" disabled>播放</button>
           <button class="btn btn-sm" id="scStop" type="button" disabled>停止</button>
           <button class="btn btn-sm" id="scSaveTex" type="button" hidden>保存此谱到谱库</button>
+          <button class="btn btn-sm" id="scExportPdf" type="button" hidden>导出 PDF</button>
           <label class="field">速度 <input type="range" id="scSpeed" min="50" max="110" step="5" value="100"><b id="scSpeedVal">1.00x</b></label>
           <label class="check"><input type="checkbox" id="scLoop"> 循环</label>
           <label class="field" id="scStaveField">谱式
@@ -100,6 +103,7 @@ export function mount(root, app) {
   const scPlay = $('#scPlay');
   const scStop = $('#scStop');
   const scSaveTex = $('#scSaveTex');
+  const scExportPdf = $('#scExportPdf');
   const scSpeed = $('#scSpeed');
   const scSpeedVal = $('#scSpeedVal');
   const scLoop = $('#scLoop');
@@ -120,6 +124,8 @@ export function mount(root, app) {
     pdfBusy: false,
     atScale: 1.0,
     currentTex: '',
+    currentBytes: null,
+    currentKind: '',
   };
   const KIND_TEXT = { pdf: 'PDF', img: '乐谱图片', tex: 'alphaTex', gp: 'Guitar Pro / MusicXML' };
 
@@ -165,6 +171,7 @@ export function mount(root, app) {
     scPdf.hidden = !isDoc;
     scStaveField.hidden = isDoc;
     scSaveTex.hidden = !(mode === 'at' && !!state.currentTex);
+    scExportPdf.hidden = !(mode === 'at' && (!!state.currentTex || !!state.currentBytes));
     if (isDoc) {
       scPlay.disabled = true;
       scStop.disabled = true;
@@ -224,6 +231,8 @@ export function mount(root, app) {
 
   async function showTex(tex, meta = {}) {
     state.currentTex = tex || '';
+    state.currentBytes = null;
+    state.currentKind = 'tex';
     setMode('at');
     scPdf.innerHTML = '';
     if (meta.title) scTitle.textContent = meta.title;
@@ -241,6 +250,8 @@ export function mount(root, app) {
 
   async function showFileBytes(bytes, kind, title, desc) {
     state.currentTex = '';
+    state.currentBytes = bytes;
+    state.currentKind = kind;
     setMode('at');
     scPdf.innerHTML = '';
     if (title) scTitle.textContent = title;
@@ -278,6 +289,7 @@ export function mount(root, app) {
   async function showPdf(bytes, title) {
     stopAlpha();
     state.currentTex = '';
+    state.currentBytes = null;
     setMode('pdf');
     scPatchTitle(title);
     scLevel.textContent = 'PDF';
@@ -320,6 +332,7 @@ export function mount(root, app) {
   async function showImg(bytes, title) {
     stopAlpha();
     state.currentTex = '';
+    state.currentBytes = null;
     setMode('img');
     scPatchTitle(title);
     scLevel.textContent = '乐谱图片';
@@ -453,6 +466,32 @@ export function mount(root, app) {
       setStatus(`已保存到谱库：${title}（在“我的 → 谱库”或“曲库 → 我的导入”点开）`);
     } catch (err) {
       setStatus('保存失败：' + (err && err.message ? err.message : err));
+    }
+  });
+
+  scExportPdf.addEventListener('click', async () => {
+    if (state.mode !== 'at' || (!state.currentTex && !state.currentBytes)) return;
+    const btn = scExportPdf;
+    btn.disabled = true;
+    setStatus('正在生成 PDF（分页渲染中，稍等几秒）…');
+    try {
+      const title = (scTitle.textContent || '六线谱').trim().replace(/ → 六线谱.*$/, '') || '六线谱';
+      const stave = STAVE_MAP[scStave.value] || 'tab';
+      const pages = await exportScoreToJpegPages({
+        tex: state.currentTex || undefined,
+        bytes: state.currentBytes || undefined,
+        staveProfile: stave,
+      });
+      const pdf = buildMultiPagePdf(pages);
+      const id = uid();
+      await fileStore.putFile({ id, name: title + '.pdf', mime: 'application/pdf', kind: 'pdf', bytes: pdf, createdAt: Date.now() });
+      store.addLibraryItem({ type: 'file', title, kind: 'pdf', fileId: id, size: pdf.length, source: '看谱导出' });
+      renderList();
+      setStatus(`PDF 已生成（${pages.length} 页）并存进谱库：“${title}”，到“我的 → 谱库 / 曲库 → 我的导入”点开就能看。`);
+    } catch (err) {
+      setStatus('导出 PDF 失败：' + (err && err.message ? err.message : err));
+    } finally {
+      btn.disabled = false;
     }
   });
 

@@ -649,6 +649,24 @@ select:hover, .text-input:hover, .textarea:hover { border-color: color-mix(in sr
 .tone-params .field input[type="range"] { width: 84px; }
 .tone-params b { min-width: 46px; display: inline-block; text-align: right; font-family: var(--font-mono); }
 
+/* ---------- 扒歌室：扒谱结果编辑 & 分轨 ---------- */
+.mel-edit-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0 4px; }
+.mel-edit-title { font-size: 14px; }
+.mel-edit-list { max-height: 280px; overflow: auto; margin-top: 6px; }
+.mel-edit-item { flex-wrap: wrap; gap: 8px; }
+.mel-edit-item .mel-string,
+.mel-edit-item .mel-fret { width: auto; padding: 3px 6px; font-size: 13px; }
+.mel-edit-item .mel-fret { width: 64px; }
+.mel-edit-item .draft-note { min-width: 44px; }
+.stem-list { display: grid; gap: 8px; margin: 10px 0; }
+.stem-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--site-border); border-radius: 10px;
+  background: color-mix(in srgb, var(--site-bg) 42%, transparent);
+}
+.stem-name { min-width: 54px; }
+
 /* ---------- 扒歌室：和弦谱 ---------- */
 .chord-chart-wrap { margin: 4px 0 12px; }
 .chord-chart {

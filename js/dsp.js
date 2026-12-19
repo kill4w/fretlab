@@ -356,6 +356,125 @@ export function analyzeBars(samples, sampleRate, { bpm = 96, beatsPerBar = 4, of
   return { key, bars, totalBars, barDur, segs, segDur };
 }
 
+// ---------- 自动测速（onset 强度包络 + 自相关 + 拍点相位）----------
+/**
+ * 从一段音频估计 BPM 与第一拍位置（秒）。适合节奏规律、鼓点/扫弦清晰的伴奏。
+ * 返回 {bpm, offsetSec, confidence, candidates} 或 null。
+ */
+export function estimateTempo(samples, sampleRate, opts = {}) {
+  const startSec = opts.startSec == null ? 0 : Math.max(0, opts.startSec);
+  const endSec = opts.endSec == null
+    ? Math.min(samples.length / sampleRate, startSec + 45)
+    : Math.min(samples.length / sampleRate, opts.endSec);
+  const minBpm = opts.minBpm || 60;
+  const maxBpm = opts.maxBpm || 190;
+  const i0 = Math.floor(startSec * sampleRate);
+  const i1 = Math.min(samples.length, Math.floor(endSec * sampleRate));
+  const N = 1024;
+  const hop = 512;
+  if (i1 - i0 < N * 8) return null;
+  const frameRate = sampleRate / hop;
+  const realLen = Math.floor((i1 - i0 - N) / hop) + 1;
+  const re = new Float32Array(N);
+  const im = new Float32Array(N);
+  const hann = new Float32Array(N);
+  for (let i = 0; i < N; i++) hann[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (N - 1));
+  const binLo = Math.max(1, Math.floor((50 * N) / sampleRate));
+  const binHi = Math.min(N / 2, Math.ceil((5000 * N) / sampleRate));
+  const prevMag = new Float32Array(binHi + 1);
+  const env = new Float32Array(realLen);
+  for (let f = 0; f < realLen; f++) {
+    const base = i0 + f * hop;
+    for (let i = 0; i < N; i++) { re[i] = samples[base + i] * hann[i]; im[i] = 0; }
+    fft(re, im);
+    let flux = 0;
+    for (let b = binLo; b <= binHi; b++) {
+      const m = Math.hypot(re[b], im[b]);
+      const d = Math.log1p(m * 20) - Math.log1p(prevMag[b] * 20);
+      if (d > 0) flux += d;
+      prevMag[b] = m;
+    }
+    env[f] = flux;
+  }
+  // 减去局部均值（半窗 ~0.15s），只留“突然变响”的起音
+  const W = Math.max(2, Math.round(frameRate * 0.15));
+  const env2 = new Float32Array(realLen);
+  let running = 0;
+  for (let f = 0; f < realLen; f++) {
+    running += env[f];
+    if (f >= 2 * W + 1) running -= env[f - 2 * W - 1];
+    if (f >= W) {
+      const avg = running / (2 * W + 1);
+      const v = env[f - W] - avg;
+      env2[f - W] = v > 0 ? v : 0;
+    }
+  }
+  let sumE = 0;
+  for (let f = 0; f < realLen; f++) sumE += env2[f];
+  if (!(sumE > 1e-6)) return null;
+  const lagMin = Math.max(2, Math.floor((frameRate * 60) / maxBpm));
+  const lagMax = Math.min(Math.floor(realLen * 0.6), Math.ceil((frameRate * 60) / minBpm));
+  if (lagMax <= lagMin + 2) return null;
+  const acf = new Float32Array(lagMax + 2);
+  let zeroLag = 0;
+  for (let f = 0; f < realLen; f++) zeroLag += env2[f] * env2[f];
+  if (!(zeroLag > 0)) return null;
+  for (let lag = lagMin - 1; lag <= lagMax + 1; lag++) {
+    let sum = 0;
+    const lim = realLen - lag;
+    for (let f = 0; f < lim; f++) sum += env2[f] * env2[f + lag];
+    acf[lag] = (sum / zeroLag) * (realLen / Math.max(1, lim));
+  }
+  const prior = (bpm) => {
+    const oct = Math.log2(bpm / 110) / 0.85;
+    return Math.exp(-0.5 * oct * oct);
+  };
+  const cands = [];
+  for (let lag = lagMin; lag <= lagMax; lag++) {
+    const v = acf[lag];
+    if (!(v > acf[lag - 1] && v >= acf[lag + 1] && v > 0.02)) continue;
+    const a = acf[lag - 1]; const b = v; const c = acf[lag + 1];
+    const denom = a - 2 * b + c;
+    const delta = denom !== 0 ? (0.5 * (a - c)) / denom : 0;
+    const lagR = lag + Math.max(-0.5, Math.min(0.5, delta));
+    const bpm = (60 * frameRate) / lagR;
+    if (bpm >= minBpm && bpm <= maxBpm) cands.push({ bpm, score: v, weighted: v * prior(bpm) });
+  }
+  if (!cands.length) return null;
+  cands.sort((x, y) => y.weighted - x.weighted);
+  let best = cands[0];
+  // 倍速消歧：如果“两倍速”的候选也很强（≥ 70% 分数），优先用倍速（避免把 150 听成 75）
+  const dbl = cands.find((c) => c !== best && Math.abs(c.bpm / best.bpm - 2) < 0.05 && c.score >= best.score * 0.55);
+  if (dbl) best = dbl;
+  // 拍点相位：让拍点网格落在起音最强的位置
+  const periodF = (60 * frameRate) / best.bpm;
+  const phaseSteps = Math.min(64, Math.max(12, Math.round(periodF)));
+  let bestPhase = 0;
+  let bestScore = -Infinity;
+  for (let k = 0; k < phaseSteps; k++) {
+    const ph = (k / phaseSteps) * periodF;
+    let s = 0; let cnt = 0;
+    for (let pos = ph; pos < realLen - 1; pos += periodF) {
+      const p = Math.floor(pos);
+      s += env2[p] + 0.5 * env2[Math.min(realLen - 1, p + 1)];
+      cnt++;
+    }
+    s = cnt ? s / cnt : 0;
+    if (s > bestScore) { bestScore = s; bestPhase = ph; }
+  }
+  // 把相位折回到区间开头附近：若再往前推一个整拍仍不早于起点，就前移（拍点网格等价，但不会漏掉开头一句）
+  let offsetSec = startSec + bestPhase / frameRate;
+  const periodSec = 60 / best.bpm;
+  while (offsetSec - periodSec >= startSec - 0.05) offsetSec -= periodSec;
+  offsetSec = Math.max(startSec, offsetSec);
+  return {
+    bpm: Math.round(best.bpm * 10) / 10,
+    offsetSec: Math.round(Math.min(endSec, offsetSec) * 1000) / 1000,
+    confidence: Math.max(0, Math.min(1, best.score)),
+    candidates: [...new Set(cands.slice(0, 4).map((c) => Math.round(c.bpm * 10) / 10))],
+  };
+}
+
 // ---------- WAV 编码（16-bit PCM 单声道）----------
 export function wavEncode(samples, sampleRate) {
   const n = samples.length;

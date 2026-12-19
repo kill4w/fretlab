@@ -11,8 +11,19 @@ android {
         applicationId 'com.fretlab.app'
         minSdk 24
         targetSdk 34
-        versionCode 7
-        versionName '1.6'
+        versionCode 8
+        versionName '1.7'
+        ndk {
+            // 真机 arm64 单架构（x86_64 仅本地模拟器自测时才临时加上），减小 ONNX Runtime 体积
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // 压缩 APK 里的 .so（安装时解压），把 36MB 的 ONNX Runtime 压到约一半，便于从站点下载
+            useLegacyPackaging true
+        }
     }
 
     signingConfigs {
@@ -41,5 +52,6 @@ android {
 }
 
 dependencies {
-    // 纯 Android Framework，无第三方依赖（org.json / HttpURLConnection / WebView 都是系统自带）
+    // 纯 Android Framework + ONNX Runtime（分轨推理用，其余 org.json / HttpURLConnection / WebView 都是系统自带）
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.32.0'
 }

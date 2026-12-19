@@ -1,9 +1,12 @@
 // 我的：练习统计 + 谱库 + 跟弹成绩 + 升级
 import * as store from '../store.js';
+import * as fileStore from '../fileStore.js';
 import { DRILLS } from '../data.js';
 import { STRING_LABELS } from '../theory.js';
 import { draftToAlphaTex } from '../atex.js';
-import { esc, fmtMinutes, fmtTimeMs, fmtTime } from '../util.js';
+import { buildMultiPagePdf } from '../sheet.js';
+import { exportTextToJpegPages, exportImagesToJpegPages } from '../scoreExport.js';
+import { esc, uid, fmtMinutes, fmtTimeMs, fmtTime } from '../util.js';
 
 const API = '/functions/v1/app';
 
@@ -119,6 +122,34 @@ export function mount(root, app) {
         app.navigate('scores', { tex, title: `${it.title || '听写草稿'} · 六线谱`, desc: '由听写草稿按记录时间量化生成', level: '听写生成' });
       }
     }));
+    const savePdf = async (it, pagesPromise, btn) => {
+      const name = (it.title || '谱').replace(/\.(pdf|txt)$/i, '');
+      if (btn) { btn.disabled = true; btn.textContent = '生成中…'; }
+      try {
+        if (app && app.toast) app.toast('正在生成 PDF…');
+        const pages = await pagesPromise;
+        const pdf = buildMultiPagePdf(pages);
+        const id = uid();
+        await fileStore.putFile({ id, name: name + '.pdf', mime: 'application/pdf', kind: 'pdf', bytes: pdf, createdAt: Date.now() });
+        store.addLibraryItem({ type: 'file', title: name, kind: 'pdf', fileId: id, size: pdf.length, source: '谱库导出' });
+        render();
+        if (app && app.toast) app.toast(`PDF 已生成（${pages.length} 页）并存进谱库：${name}`);
+      } catch (err) {
+        if (btn) { btn.disabled = false; btn.textContent = '存为 PDF'; }
+        if (app && app.toast) app.toast('生成 PDF 失败：' + (err && err.message ? err.message : err));
+      }
+    };
+    root.querySelectorAll('[data-pdf-text]').forEach((b) => b.addEventListener('click', () => {
+      const it = store.getLibrary().find((x) => x.id === b.dataset.pdfText);
+      if (!it) return;
+      savePdf(it, exportTextToJpegPages(it.text || '', { title: it.title || '' }), b);
+    }));
+    root.querySelectorAll('[data-pdf-images]').forEach((b) => b.addEventListener('click', () => {
+      const it = store.getLibrary().find((x) => x.id === b.dataset.pdfImages);
+      if (!it) return;
+      const urls = (Array.isArray(it.images) ? it.images : []).map((u) => `${API}/api/image?url=${encodeURIComponent(u)}`);
+      savePdf(it, exportImagesToJpegPages(urls), b);
+    }));
 
     bindUpdateCard();
   }
@@ -143,7 +174,7 @@ export function mount(root, app) {
         verEl.textContent = '网页版（浏览器打开）';
         checkBtn.disabled = true;
         checkBtn.title = '自动升级只在安卓 App 里可用';
-        upMsg.innerHTML = '提示：安卓 App 里这里会显示版本号并一键检查/下载/安装新版本。手机还没装 App？<a class="lib-src" href="/download/FretLab.apk" download>直接下载 FretLab.apk（约 2.4MB）</a>，下载完点开安装即可。';
+        upMsg.innerHTML = '提示：安卓 App 里这里会显示版本号并一键检查/下载/安装新版本。手机还没装 App？<a class="lib-src" href="https://cdn.jsdelivr.net/gh/kill4w/fretlab@main/apk/FretLab.apk" download>直接下载 FretLab.apk（约 16MB）</a>，下载完点开安装即可（连不上可试 <a class="lib-src" href="https://github.com/kill4w/fretlab/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Release</a>）。';
       }
     })();
 
@@ -198,13 +229,15 @@ export function mount(root, app) {
         <p class="hint">文件存在本机（IndexedDB）里，点按钮会跳到“曲库”的谱面查看器打开。</p>`;
     } else if (it.type === 'images') {
       const imgs = Array.isArray(it.images) ? it.images : [];
-      content = `<div class="fd-images">${imgs.map((u, i) => `<img loading="lazy" class="tab-img" alt="谱图 ${i + 1}" src="${API}/api/image?url=${encodeURIComponent(u)}">`).join('')}</div>`;
+      content = `<div class="toolbar"><button class="btn btn-sm" type="button" data-pdf-images="${esc(it.id)}">存为 PDF</button></div>
+        <div class="fd-images">${imgs.map((u, i) => `<img loading="lazy" class="tab-img" alt="谱图 ${i + 1}" src="${API}/api/image?url=${encodeURIComponent(u)}">`).join('')}</div>`;
     } else if (it.type === 'dictation') {
       const evs = Array.isArray(it.events) ? it.events : [];
       content = `<div class="toolbar"><button class="btn btn-accent btn-sm" type="button" data-draft-score="${esc(it.id)}">看六线谱 →</button></div>
         <ol class="draft-list">${evs.map((e) => `<li class="draft-item"><span class="draft-time">${fmtTimeMs(e.t || 0)}</span><span class="draft-note">${STRING_LABELS[e.string] || '?'} ${e.fret} 品 → <b>${esc(e.name || '')}</b></span></li>`).join('')}</ol>`;
     } else {
-      content = `<pre class="tab-pre" tabindex="0">${esc(it.text || '')}</pre>`;
+      content = `<div class="toolbar"><button class="btn btn-sm" type="button" data-pdf-text="${esc(it.id)}">存为 PDF</button></div>
+        <pre class="tab-pre" tabindex="0">${esc(it.text || '')}</pre>`;
     }
     const metaBits = [it.source, it.bpm ? it.bpm + ' BPM' : '', dateStr(it.createdAt)].filter(Boolean).join(' · ');
     const srcLink = it.url ? ` <a class="lib-src" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">原页面 ↗</a>` : '';

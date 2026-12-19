@@ -606,40 +606,62 @@ public final class Crawler {
         JSONObject m = new JSONObject(r.text);
         String latest = m.optString("version", "");
         String apkPath = m.optString("apkPath", "/download/FretLab.apk");
-        if (!apkPath.startsWith("/")) apkPath = "/" + apkPath;
+        String apkUrl;
+        if (apkPath.startsWith("http://") || apkPath.startsWith("https://")) {
+            apkUrl = apkPath;
+        } else {
+            if (!apkPath.startsWith("/")) apkPath = "/" + apkPath;
+            apkUrl = siteBase + apkPath;
+        }
         JSONObject out = new JSONObject();
         out.put("ok", true);
         out.put("currentVersion", currentVersion);
         out.put("latestVersion", latest);
         out.put("hasUpdate", !latest.isEmpty() && !latest.equals(currentVersion));
         out.put("notes", m.optString("notes", ""));
-        out.put("apkUrl", siteBase + apkPath);
+        out.put("apkUrl", apkUrl);
         out.put("size", m.optLong("size", 0));
         out.put("source", "site");
         return out;
     }
 
-    private static boolean isAllowedUpdateHost(String h) {
-        return isGithubDownloadHost(h) || "qoder.zone".equals(h) || h.endsWith(".qoder.zone");
+    private static boolean isJsdelivrHost(String h) {
+        return "jsdelivr.net".equals(h) || h.endsWith(".jsdelivr.net");
     }
 
-    /** 下载新版 APK：GitHub 直连失败自动走 gh-proxy 中继；若中继域名也解析不了，最后兜底下载自家站点上的同版本 APK */
+    private static boolean isAllowedUpdateHost(String h) {
+        return isGithubDownloadHost(h) || isJsdelivrHost(h) || "qoder.zone".equals(h) || h.endsWith(".qoder.zone");
+    }
+
+    /** APK 的 jsDelivr 镜像（GitHub 仓库 apk/FretLab.apk 文件，国内一般可直连；站点包体受限时作主力下载源） */
+    private static final String[] JSDELIVR_APK_URLS = new String[]{
+            "https://cdn.jsdelivr.net/gh/kill4w/fretlab@main/apk/FretLab.apk",
+            "https://fastly.jsdelivr.net/gh/kill4w/fretlab@main/apk/FretLab.apk",
+            "https://gcore.jsdelivr.net/gh/kill4w/fretlab@main/apk/FretLab.apk",
+    };
+
+    /** 下载新版 APK：按 原地址(直连) → gh-proxy → jsDelivr 多镜像 → 自家站点 依次尝试 */
     public static long downloadUpdateApk(String url, java.io.File dest) throws Exception {
         if (url == null || !url.toLowerCase(Locale.ROOT).startsWith("https://")) {
             throw new CrawlerError("invalid_update_url", 400, "更新地址必须是 https");
         }
         String h0 = hostOf(url);
-        boolean isSite = "qoder.zone".equals(h0) || h0.endsWith(".qoder.zone");
+        boolean isSite = "qoder.zone".equals(h0) || h0.endsWith(".qoder.zone") || isJsdelivrHost(h0);
         boolean isGithub = "github.com".equals(h0) || h0.endsWith(".github.com") || h0.endsWith(".githubusercontent.com");
         if (h0.isEmpty() || (!isGithub && !isSite)) {
-            throw new CrawlerError("invalid_update_url", 400, "只允许从 GitHub 或自家更新站点下载更新");
+            throw new CrawlerError("invalid_update_url", 400, "只允许从 GitHub / jsDelivr 镜像或自家更新站点下载更新");
         }
         Exception lastErr = null;
-        // 顺序：原地址（直连）→ gh-proxy 中继 → 自家站点备用包（与 update.json 指向同一份最新 APK，国内可直连）
-        String[] candidates = isGithub
-                ? new String[]{url, "https://gh-proxy.com/" + url, "https://fretlab-5gp9ak1rbxj.qoder.zone/download/FretLab.apk"}
-                : new String[]{url};
-        for (String cand : candidates) {
+        java.util.List<String> cands = new java.util.ArrayList<>();
+        if (isGithub) {
+            cands.add(url);
+            cands.add("https://gh-proxy.com/" + url);
+            for (String u : JSDELIVR_APK_URLS) cands.add(u);
+            cands.add("https://fretlab-5gp9ak1rbxj.qoder.zone/download/FretLab.apk");
+        } else {
+            cands.add(url);
+        }
+        for (String cand : cands) {
             try {
                 long size = downloadOnce(cand, dest);
                 java.io.RandomAccessFile raf = new java.io.RandomAccessFile(dest, "r");
@@ -656,7 +678,7 @@ public final class Crawler {
                 try { new java.io.File(dest.getAbsolutePath() + ".part").delete(); } catch (Exception ignore) { /* ignore */ }
             }
         }
-        throw new Exception("GitHub 直连 / gh-proxy 中继 / 备用站点都下载失败，请检查网络后重试"
+        throw new Exception("所有下载源（GitHub / gh-proxy / jsDelivr 镜像 / 备用站点）都失败了，请检查网络后重试"
                 + (lastErr != null && lastErr.getMessage() != null ? "（" + lastErr.getMessage() + "）" : ""));
     }
 

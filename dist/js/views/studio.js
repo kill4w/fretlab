@@ -5,7 +5,7 @@ import {
 } from '../theory.js';
 import {
   analyzeBars, synthesizeDemoSong, wavEncode, DEMO_SONG, CHORD_QUALITIES,
-  transcribeMelody, melodyToTabEvents,
+  transcribeMelody, melodyToTabEvents, estimateTempo,
 } from '../dsp.js';
 import { getCtx, resumeAudio, pluck, stopMic } from '../audio.js';
 import { draftToAlphaTex, chordChartText } from '../atex.js';
@@ -17,6 +17,8 @@ import { fretboardSVG, bindFretboardClicks, chordDiagramSVG } from '../fretboard
 import * as store from '../store.js';
 import * as fileStore from '../fileStore.js';
 import { esc, uid, fmtTime, fmtTimeMs, clamp } from '../util.js';
+
+const API = '/functions/v1/app';
 
 const CHORD_OPTIONS = (() => {
   const opts = ['<option value="NC">N.C.（无和弦）</option>'];
@@ -78,6 +80,7 @@ export function mount(root, app) {
           </select>
         </label>
         <button class="btn btn-accent btn-sm" id="stAnalyzeBtn" type="button">重新分析</button>
+        <button class="btn btn-sm" id="stAutoBpm" type="button" title="按当前片段自动测 BPM 并自动对齐第 1 小节起点">自动测速 + 对齐起点</button>
         <button class="btn btn-sm" id="stAlignBtn" type="button" title="把当前播放位置当作第 1 小节起点">当前位置 = 第 1 小节起点</button>
         <span class="st-key" id="stKey">调性：--</span>
       </div>
@@ -130,6 +133,16 @@ export function mount(root, app) {
         <button class="btn btn-sm" id="stMelImg" type="button" disabled>生成乐谱图</button>
       </div>
       <p class="hint" id="stMelInfo">AI 档：有 AB 循环就只扒 A→B 那段（超过 30 秒只取前 30 秒），否则从“第 1 小节起点”开始扒 30 秒；纯前端离线跑，首次加载模型 1~2 秒。快速档：最多扒 90 秒单音旋律。节拍对齐前先把 BPM 和 “当前位置 = 第 1 小节起点” 设好。</p>
+      <div id="stMelEdit" hidden>
+        <div class="mel-edit-head">
+          <strong class="mel-edit-title">识别结果（可编辑）</strong>
+          <span class="hint" id="stMelCount"></span>
+          <button class="btn btn-sm" id="stMelAddToggle" type="button">点指板补音：关</button>
+        </div>
+        <div class="fb-wrap fb-wrap--compact" id="stMelFb" hidden></div>
+        <ol class="draft-list mel-edit-list" id="stMelList"></ol>
+        <p class="hint">这里可以逐音删掉错音、改弦/品；打开“点指板补音”后，播放到想加音的位置点指板即可补一个音。改完直接点“生成六线谱 / 生成乐谱图”就用修改后的结果。</p>
+      </div>
       <div id="stMelPreview" hidden>
         <div class="mel-preview-wrap"><img id="stMelImgEl" class="sheet-img" alt="自动扒谱乐谱图"></div>
         <div class="toolbar">
@@ -139,6 +152,17 @@ export function mount(root, app) {
         </div>
         <p class="hint">存进去后在“我的 → 谱库”或“曲库 → 我的导入”里点开就能看；图片也可以直接长按 / 截图保存。</p>
       </div>
+    </section>
+
+    <section class="card" id="stStems" hidden>
+      <div class="card-head"><h3>6 · 分轨扒谱（先拆音轨，选一条再扒）</h3><span class="card-sub">离线 Demucs 6 轨模型把当前片段拆成：人声 / 鼓 / 贝斯 / 钢琴 / 吉他 / 其他；每条可试听，选一条设为“当前音频”再回到上面点 AI 扒谱（仅安卓 App 内可用）</span></div>
+      <div class="toolbar">
+        <button class="btn btn-accent btn-sm" id="stSepBtn" type="button">开始分轨（当前 AB 片段，≤15 秒）</button>
+        <button class="btn btn-sm" id="stSepOrig" type="button" hidden>切回原曲</button>
+      </div>
+      <p class="hint" id="stSepInfo">首次使用会下载分轨模型（约 130MB，一次下载后离线）；手机上处理 15 秒片段预计要 1~5 分钟（看手机性能），建议先设 AB 截取 8~15 秒再分轨。</p>
+      <div class="stem-list" id="stStemList" hidden></div>
+      <p class="hint" id="stStemNow"></p>
     </section>
 
     <p class="studio-msg" id="stMsg" role="status" aria-live="polite"></p>
@@ -228,7 +252,9 @@ export function mount(root, app) {
     $('#stAnalyze').hidden = false;
     $('#stDictate').hidden = false;
     $('#stMelody').hidden = false;
+    $('#stStems').hidden = false;
     resetMelody();
+    resetStems();
     updateAbLabel();
     updateSpeedUi();
     updatePlayBtn();
@@ -614,6 +640,30 @@ export function mount(root, app) {
   }
 
   stAnalyzeBtn.addEventListener('click', runAnalysis);
+  const stAutoBpm = $('#stAutoBpm');
+  stAutoBpm.addEventListener('click', () => {
+    if (!st.samples) return;
+    const ra = (st.abA != null && st.abB != null) ? Math.min(st.abA, st.abB) : clamp(st.offset, 0, Math.max(0, st.duration - 2));
+    const rb = (st.abA != null && st.abB != null) ? Math.max(st.abA, st.abB) : Math.min(st.duration, ra + 40);
+    if (rb - ra < 4) { msg('片段太短（至少 4 秒）没法稳妥测速：先把 AB 设长一点，或清除 AB 用整段。'); return; }
+    stAutoBpm.disabled = true;
+    msg('正在自动测速…');
+    setTimeout(() => {
+      try {
+        const r = estimateTempo(st.samples, st.sampleRate, { startSec: ra, endSec: rb });
+        if (!r) { msg('这段音频的节奏特征不明显，自动测速失败：请手动填 BPM。'); return; }
+        st.bpm = clamp(Math.round(r.bpm), 40, 220);
+        stBpm.value = String(st.bpm);
+        st.offset = clamp(Math.round(r.offsetSec * 1000) / 1000, 0, Math.max(0, st.duration - 0.2));
+        msg(`自动测速：约 ${r.bpm} BPM（置信度 ${Math.round(r.confidence * 100)}%；候选 ${r.candidates.slice(0, 3).join(' / ')}），第 1 小节起点对齐到 ${fmtTimeMs(st.offset)}。不准可手动改 BPM 再点“重新分析”。`);
+        runAnalysis();
+      } catch (err) {
+        msg('自动测速失败：' + (err && err.message ? err.message : err));
+      } finally {
+        stAutoBpm.disabled = false;
+      }
+    }, 30);
+  });
   stAlignBtn.addEventListener('click', () => {
     st.offset = clamp(audioEl.currentTime, 0, Math.max(0, st.duration - 0.2));
     msg(`第 1 小节起点已设为 ${fmtTimeMs(st.offset)}，重新分析中…`);
@@ -749,6 +799,126 @@ export function mount(root, app) {
   const AI_MAX_SEC = 30;
   let aiRunning = false;
 
+  const stMelEdit = $('#stMelEdit');
+  const stMelCount = $('#stMelCount');
+  const stMelList = $('#stMelList');
+  const stMelAddToggle = $('#stMelAddToggle');
+  const stMelFb = $('#stMelFb');
+  let melAddMode = false;
+
+  function setMelEditVisible(on) {
+    stMelEdit.hidden = !on;
+    if (!on) {
+      stMelAddToggle.textContent = '点指板补音：关';
+      stMelAddToggle.classList.remove('is-on');
+      stMelFb.hidden = true;
+      melAddMode = false;
+    }
+  }
+
+  function invalidateSheet() {
+    st.sheetCanvas = null;
+    stMelPreview.hidden = true;
+  }
+
+  function renderMelodyEditor() {
+    const notes = st.melody && st.melody.notes ? st.melody.notes : [];
+    if (!notes.length) {
+      stMelList.innerHTML = '';
+      setMelEditVisible(false);
+      return;
+    }
+    setMelEditVisible(true);
+    if (stMelEdit.hidden) stMelEdit.hidden = false;
+    stMelCount.textContent = `共 ${notes.length} 个音（${st.melody.source === 'ai' ? 'AI 扒谱' : st.melody.source === 'yin' ? '快速单音' : '手动'}）`;
+    const rows = notes.map((n, i) => ({ n, i })).sort((a, b) => a.n.t - b.n.t || a.n.string - b.n.string);
+    stMelList.innerHTML = rows.map(({ n, i }) => `
+      <li class="draft-item mel-edit-item" data-note-row="${i}">
+        <span class="draft-time">${fmtTimeMs(n.t)}</span>
+        <span class="draft-note"><b>${esc(midiToName(openMidi('standard', n.string) + n.fret))}</b></span>
+        <select class="mel-string" data-note-string="${i}" aria-label="弦">${STRING_LABELS.map((l, s) => `<option value="${s}">${l}</option>`).join('')}</select>
+        <input type="number" class="num-input mel-fret" data-note-fret="${i}" min="0" max="24" step="1" value="${n.fret}" aria-label="品位">
+        <span class="hint">品</span>
+        <button type="button" class="draft-del" data-note-del="${i}" aria-label="删除这个音">删</button>
+      </li>
+    `).join('');
+    stMelList.querySelectorAll('.mel-string').forEach((sel) => {
+      const i = Number(sel.dataset.noteString);
+      sel.value = String(notes[i].string);
+    });
+  }
+
+  function afterNotesChange() {
+    invalidateSheet();
+    const n = st.melody && st.melody.notes ? st.melody.notes.length : 0;
+    stMelPlay.disabled = !n;
+    stMelScore.disabled = !n;
+    stMelImg.disabled = !n;
+    renderMelodyEditor();
+    if (!n) setMelEditVisible(false);
+  }
+
+  stMelList.addEventListener('click', (e) => {
+    const del = e.target.closest('.draft-del');
+    if (!del || !st.melody) return;
+    const i = Number(del.dataset.noteDel);
+    st.melody.notes.splice(i, 1);
+    if (!st.melody.notes.length) {
+      setMelodyResult([], {});
+      msg('已删除这个音；音符已全部删完，可以重新扒或打开“点指板补音”。');
+    } else {
+      afterNotesChange();
+      msg('已删除这个音。');
+    }
+  });
+
+  stMelList.addEventListener('change', (e) => {
+    const notes = st.melody && st.melody.notes;
+    if (!notes) return;
+    const sel = e.target.closest('[data-note-string]');
+    const fr = e.target.closest('[data-note-fret]');
+    const edit = (n, patch) => {
+      Object.assign(n, patch);
+      n.midi = openMidi('standard', n.string) + n.fret;
+      invalidateSheet();
+      renderMelodyEditor();
+      msg(`已改：${fmtTimeMs(n.t)} → ${midiToName(n.midi)}（${STRING_LABELS[n.string]} ${n.fret} 品）`);
+    };
+    if (sel) {
+      const n = notes[Number(sel.dataset.noteString)];
+      if (n) edit(n, { string: clamp(Number(sel.value) || 0, 0, 5) });
+    } else if (fr) {
+      const n = notes[Number(fr.dataset.noteFret)];
+      if (n) edit(n, { fret: clamp(Math.round(Number(fr.value) || 0), 0, 24) });
+    }
+  });
+
+  stMelAddToggle.addEventListener('click', () => {
+    if (!st.melody) {
+      // 没有任何结果时也允许补音：先建一个空结果
+      st.melody = { notes: [], startT: st.offset, endT: st.offset, source: 'manual', bpm: st.bpm, offset: st.offset };
+    }
+    melAddMode = !melAddMode;
+    stMelAddToggle.textContent = melAddMode ? '点指板补音：开（点格子加音）' : '点指板补音：关';
+    stMelAddToggle.classList.toggle('is-on', melAddMode);
+    stMelFb.hidden = !melAddMode;
+    if (melAddMode) {
+      stMelEdit.hidden = false;
+      stMelFb.innerHTML = fretboardSVG({ frets: 12, tuning: 'standard', showNames: false, compact: true });
+      bindFretboardClicks(stMelFb.querySelector('svg'), (s, f) => {
+        if (!melAddMode) return;
+        resumeAudio();
+        pluck(openMidi('standard', s) + f, { gain: 0.85 });
+        if (!st.melody) st.melody = { notes: [], source: 'manual', bpm: st.bpm, offset: st.offset };
+        const t = Math.round(audioEl.currentTime * 1000) / 1000;
+        const midi = openMidi('standard', s) + f;
+        st.melody.notes.push({ t, dur: 0.3, midi, amp: 1, string: s, fret: f, added: true });
+        afterNotesChange();
+        msg(`补了一个音：${fmtTimeMs(t)} · ${STRING_LABELS[s]} ${f} 品（${midiToName(midi)}）；播到想加的位置再点指板可继续补。`);
+      });
+    }
+  });
+
   function resetMelody() {
     st.melody = null;
     st.sheetCanvas = null;
@@ -758,6 +928,8 @@ export function mount(root, app) {
     stMelPlay.disabled = true;
     stMelScore.disabled = true;
     stMelImg.disabled = true;
+    setMelEditVisible(false);
+    stMelList.innerHTML = '';
     if (!aiRunning) stAiBtn.disabled = false;
   }
 
@@ -784,14 +956,13 @@ export function mount(root, app) {
       stMelPlay.disabled = true;
       stMelScore.disabled = true;
       stMelImg.disabled = true;
+      stMelList.innerHTML = '';
+      setMelEditVisible(false);
+      invalidateSheet();
       return;
     }
     st.melody = { notes, bpm: st.bpm, offset: st.offset, ...meta };
-    st.sheetCanvas = null;
-    stMelPreview.hidden = true;
-    stMelPlay.disabled = false;
-    stMelScore.disabled = false;
-    stMelImg.disabled = false;
+    afterNotesChange();
   }
 
   stAiBtn.addEventListener('click', () => {
@@ -956,6 +1127,264 @@ export function mount(root, app) {
   $('#stMelSavePdf').addEventListener('click', () => saveSheet('pdf'));
   $('#stMelSavePng').addEventListener('click', () => saveSheet('img'));
 
+  /* ---------- 分轨（原生 ONNX Demucs 6s；仅安卓 App） ---------- */
+  const stSepBtn = $('#stSepBtn');
+  const stSepOrig = $('#stSepOrig');
+  const stSepInfo = $('#stSepInfo');
+  const stStemList = $('#stStemList');
+  const stStemNow = $('#stStemNow');
+  const SEP_HINT = '首次使用会下载分轨模型（约 130MB，一次下载后离线）；手机上处理 15 秒片段预计要 1~5 分钟（看手机性能），建议先设 AB 截取 8~15 秒再分轨。';
+  const SEP_MAX_SEC = 15;
+  const STEM_DEFS = [
+    ['drums', '鼓'], ['bass', '贝斯'], ['other', '其他'], ['vocals', '人声'], ['guitar', '吉他'], ['piano', '钢琴'],
+  ];
+  const stemsState = { audio: {}, orig: null, current: null, playing: null, src: null, jobTimer: 0, busy: false };
+
+  function stopStemPlay() {
+    if (stemsState.src) {
+      try { stemsState.src.onended = null; stemsState.src.stop(); } catch (err) { /* ignore */ }
+      try { stemsState.src.disconnect(); } catch (err) { /* ignore */ }
+      stemsState.src = null;
+    }
+    stemsState.playing = null;
+    stStemList.querySelectorAll('[data-stem-play]').forEach((b) => { b.textContent = '▶ 试听'; b.classList.remove('is-on'); });
+  }
+
+  function resetStems() {
+    stopStemPlay();
+    if (stemsState.jobTimer) { clearInterval(stemsState.jobTimer); stemsState.jobTimer = 0; }
+    stemsState.audio = {};
+    stemsState.orig = null;
+    stemsState.current = null;
+    stemsState.busy = false;
+    stStemList.hidden = true;
+    stStemList.innerHTML = '';
+    stStemNow.textContent = '';
+    stSepOrig.hidden = true;
+    stSepBtn.disabled = false;
+    stSepInfo.textContent = SEP_HINT;
+  }
+
+  function sepRange() {
+    if (st.abA != null && st.abB != null) {
+      const a = Math.min(st.abA, st.abB);
+      return [a, Math.min(Math.max(st.abA, st.abB), a + SEP_MAX_SEC)];
+    }
+    const a = clamp(st.offset, 0, Math.max(0, st.duration - 1));
+    return [a, Math.min(st.duration, a + SEP_MAX_SEC)];
+  }
+
+  function stemLabel(id) {
+    const d = STEM_DEFS.find((x) => x[0] === id);
+    return d ? d[1] : id;
+  }
+
+  function renderStemList() {
+    const have = new Set(Object.keys(stemsState.audio));
+    stStemList.hidden = false;
+    stStemList.innerHTML = STEM_DEFS.filter(([id]) => have.has(id)).map(([id, label]) => `
+      <div class="stem-item" data-stem="${id}">
+        <strong class="stem-name">${label}</strong>
+        <button class="btn btn-sm" type="button" data-stem-play="${id}">▶ 试听</button>
+        <button class="btn btn-accent btn-sm" type="button" data-stem-use="${id}">用这条扒谱 →</button>
+      </div>
+    `).join('');
+  }
+
+  stStemList.addEventListener('click', (e) => {
+    const play = e.target.closest('[data-stem-play]');
+    if (play) {
+      const id = play.dataset.stemPlay;
+      if (stemsState.playing === id) { stopStemPlay(); return; }
+      stopStemPlay();
+      const buf = stemsState.audio[id];
+      if (!buf) return;
+      const c = resumeAudio();
+      const src = c.createBufferSource();
+      src.buffer = buf;
+      const g = c.createGain();
+      g.gain.value = 0.9;
+      src.connect(g);
+      g.connect(c.destination);
+      src.onended = () => { if (stemsState.src === src) stopStemPlay(); };
+      src.start();
+      stemsState.src = src;
+      stemsState.playing = id;
+      play.textContent = '■ 停止';
+      play.classList.add('is-on');
+      return;
+    }
+    const use = e.target.closest('[data-stem-use]');
+    if (use) useStem(use.dataset.stemUse);
+  });
+
+  function useStem(id) {
+    const buf = stemsState.audio[id];
+    if (!buf) return;
+    stopStemPlay();
+    try { audioEl.pause(); } catch (err) { /* ignore */ }
+    if (!stemsState.orig) {
+      stemsState.orig = {
+        samples: st.samples, sampleRate: st.sampleRate, duration: st.duration, title: st.title,
+        fileName: st.fileName, url: st.objectUrl, bpm: st.bpm, offset: st.offset,
+      };
+    }
+    const src = buf.getChannelData(0);
+    const copy = new Float32Array(src.length);
+    copy.set(src);
+    st.samples = copy;
+    st.sampleRate = buf.sampleRate;
+    st.duration = copy.length / buf.sampleRate;
+    st.title = `${stemsState.orig.title} · ${stemLabel(id)}轨`;
+    st.offset = 0;
+    st.abA = null;
+    st.abB = null;
+    st.activeBar = -1;
+    st.analysis = null;
+    st.bars = [];
+    st.peaks = computePeaks(copy, st.peaksCount);
+    const wav = wavEncode(copy, st.sampleRate);
+    if (st.objectUrl) { try { URL.revokeObjectURL(st.objectUrl); } catch (err) { /* ignore */ } }
+    st.objectUrl = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+    audioEl.src = st.objectUrl;
+    $('#stFileInfo').textContent = `已加载：${st.title}（${fmtTimeMs(st.duration)}）`;
+    $('#stCur').textContent = '0:00';
+    $('#stDur').textContent = fmtTime(st.duration);
+    updateAbLabel();
+    updateSpeedUi();
+    updatePlayBtn();
+    renderWave(null);
+    resetMelody();
+    renderDictationFretboard();
+    stSepOrig.hidden = false;
+    stemsState.current = id;
+    stStemNow.textContent = `当前音频已换成「${stemLabel(id)}」轨（${fmtTimeMs(st.duration)}）：往上到第 5 步点“AI 扒谱（复音 · 更准）”或“快速扒旋律”。`;
+    msg(`已切换到「${stemLabel(id)}」轨作为当前音频：去第 5 步点“AI 扒谱”开始扒谱。`);
+    const el = document.querySelector('#stMelody');
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function restoreOriginal() {
+    const o = stemsState.orig;
+    if (!o) return;
+    stopStemPlay();
+    try { audioEl.pause(); } catch (err) { /* ignore */ }
+    if (st.objectUrl) { try { URL.revokeObjectURL(st.objectUrl); } catch (err) { /* ignore */ } }
+    st.samples = o.samples;
+    st.sampleRate = o.sampleRate;
+    st.duration = o.duration;
+    st.title = o.title;
+    st.fileName = o.fileName;
+    st.objectUrl = o.url;
+    st.bpm = o.bpm;
+    st.offset = o.offset;
+    st.abA = null;
+    st.abB = null;
+    st.activeBar = -1;
+    st.analysis = null;
+    st.bars = [];
+    st.peaks = computePeaks(o.samples, st.peaksCount);
+    audioEl.src = o.url;
+    stemsState.orig = null;
+    stemsState.current = null;
+    $('#stFileInfo').textContent = `已加载：${st.title}（${fmtTimeMs(st.duration)}）`;
+    $('#stCur').textContent = '0:00';
+    $('#stDur').textContent = fmtTime(st.duration);
+    updateAbLabel();
+    updateSpeedUi();
+    updatePlayBtn();
+    renderWave(null);
+    resetMelody();
+    renderDictationFretboard();
+    stSepOrig.hidden = true;
+    stStemNow.textContent = '已切回原曲。';
+    msg('已切回原曲音频。');
+  }
+  stSepOrig.addEventListener('click', restoreOriginal);
+
+  async function startSeparate() {
+    if (!st.samples || stemsState.busy) return;
+    if (!window.FretLabNative || typeof window.FretLabNative.hasSeparator !== 'function' || !window.FretLabNative.hasSeparator()) {
+      msg('分轨只在安卓 App 内可用（需要本机 ONNX 运行时和离线分轨模型）；浏览器预览里可以先体验 AI 扒谱 / 结果编辑 / 导出 PDF。');
+      stSepInfo.textContent = '当前环境没有原生分轨能力：请在安卓 App 里使用分轨。';
+      return;
+    }
+    const [a, b] = sepRange();
+    if (b - a < 2) { msg('分轨片段太短（至少 2 秒）：先设好 AB 或换个位置。'); return; }
+    stemsState.busy = true;
+    stSepBtn.disabled = true;
+    stopStemPlay();
+    stStemList.hidden = true;
+    stStemList.innerHTML = '';
+    stStemNow.textContent = '';
+    stSepInfo.textContent = '正在把片段打包发给本机分轨服务…';
+    msg('分轨：准备中…');
+    try {
+      const SR = 44100;
+      const len = Math.max(1, Math.floor((b - a) * SR));
+      const stereo = new Float32Array(len * 2);
+      const srIn = st.sampleRate;
+      const step = srIn / SR;
+      for (let i = 0; i < len; i++) {
+        const pos = a * srIn + i * step;
+        const i0 = Math.floor(pos);
+        const fr = pos - i0;
+        const x0 = st.samples[Math.min(st.samples.length - 1, Math.max(0, i0))];
+        const x1 = st.samples[Math.min(st.samples.length - 1, i0 + 1)];
+        const v = x0 + (x1 - x0) * fr;
+        stereo[i * 2] = v;
+        stereo[i * 2 + 1] = v;
+      }
+      const r = await fetch(API + '/api/separate?sr=44100', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: stereo.buffer,
+      });
+      let j = null;
+      try { j = await r.json(); } catch (err) { j = null; }
+      if (!r.ok || !j || j.ok !== true) throw new Error((j && (j.message || j.error)) || ('HTTP ' + r.status));
+      const jobId = j.jobId;
+      const done = await new Promise((resolve, reject) => {
+        if (stemsState.jobTimer) clearInterval(stemsState.jobTimer);
+        stemsState.jobTimer = setInterval(async () => {
+          try {
+            const sr = await fetch(API + '/api/separate-status?id=' + encodeURIComponent(jobId));
+            const sj = await sr.json();
+            if (!sj.ok) { clearInterval(stemsState.jobTimer); stemsState.jobTimer = 0; reject(new Error(sj.message || sj.error || '分轨任务失败')); return; }
+            if (sj.state === 'done') { clearInterval(stemsState.jobTimer); stemsState.jobTimer = 0; resolve(sj); return; }
+            if (sj.state === 'error') { clearInterval(stemsState.jobTimer); stemsState.jobTimer = 0; reject(new Error(sj.message || '分轨失败')); return; }
+            const pct = Math.round((sj.progress || 0) * 100);
+            stSepInfo.textContent = sj.message || `分轨中… ${pct}%（${Math.round(b - a)} 秒片段，共 ${sj.chunks || '?'} 段）`;
+          } catch (err) { /* 网络抖动：下次继续轮询 */ }
+        }, 1500);
+      });
+      stSepInfo.textContent = '分轨完成，正在载入各轨音频…';
+      const ctx = getCtx();
+      const audio = {};
+      for (const s2 of (done.stems || [])) {
+        const rr = await fetch(s2.url);
+        if (!rr.ok) continue;
+        const wavBuf = await rr.arrayBuffer();
+        try {
+          const decoded = await ctx.decodeAudioData(wavBuf.slice(0));
+          audio[s2.id] = decoded;
+        } catch (err) { /* 跳过解码失败的轨 */ }
+      }
+      stemsState.audio = audio;
+      renderStemList();
+      const sec = done.ms ? Math.round(done.ms / 1000) : 0;
+      stSepInfo.textContent = `分轨完成：${Object.keys(audio).length} 条轨已就绪${sec ? `（推理耗时 ${sec} 秒）` : ''}。先“试听”挑出像吉他/主旋律的那条，再点“用这条扒谱”。`;
+      msg('分轨完成：挑一条轨→“用这条扒谱”设为当前音频，再回第 5 步点“AI 扒谱”。');
+    } catch (err) {
+      stSepInfo.textContent = '分轨失败：' + (err && err.message ? err.message : err);
+      msg('分轨失败：' + (err && err.message ? err.message : err));
+    } finally {
+      stemsState.busy = false;
+      stSepBtn.disabled = false;
+    }
+  }
+  stSepBtn.addEventListener('click', startSeparate);
+
   /* ---------- 事件绑定 ---------- */
   stFile.addEventListener('change', () => {
     const f = stFile.files && stFile.files[0];
@@ -994,6 +1423,8 @@ export function mount(root, app) {
       if (st.objectUrl) { try { URL.revokeObjectURL(st.objectUrl); } catch (err) { /* ignore */ } }
       window.removeEventListener('resize', onResize);
       window.__onNativeAudio = null;
+      stopStemPlay();
+      if (stemsState.jobTimer) { clearInterval(stemsState.jobTimer); stemsState.jobTimer = 0; }
       store.stopPractice('studio');
       stopMic();
     },

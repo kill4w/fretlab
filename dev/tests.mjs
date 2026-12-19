@@ -7,9 +7,9 @@ import {
 import {
   karplusStrong, detectPitch, decimate, fft, analyzeBars, estimateKey, synthesizeDemoSong,
   wavEncode, DEMO_SONG, chordTemplateVector, matchChord,
-  transcribeMelody, melodyToTabEvents,
+  transcribeMelody, melodyToTabEvents, estimateTempo,
 } from '../js/dsp.js';
-import { buildImagePdf, quantizeNotesToBeats } from '../js/sheet.js';
+import { buildImagePdf, buildMultiPagePdf, quantizeNotesToBeats } from '../js/sheet.js';
 import { resampleLinear, postProcessBpNotes, polyToTabEvents, bpNotesToTab, BP_SAMPLE_RATE } from '../js/aiTranscribe.js';
 import { DRILLS } from '../js/data.js';
 import { buildScoreTex, draftToAlphaTex, chordChartText } from '../js/atex.js';
@@ -384,6 +384,55 @@ ok('aiTranscribe: polyToTabEvents melody + Am chord shape', () => {
   assert.equal(b.notes.length, 1);
   assert.equal(b.tabEvents[0].string, 5);
   assert.equal(b.tabEvents[0].fret, 0);
+});
+ok('estimateTempo: click tracks & demo song', () => {
+  const sr = 44100;
+  const clickTrack = (bpm, sec, offset = 0.25) => {
+    const buf = new Float32Array(Math.ceil(sec * sr));
+    const per = 60 / bpm;
+    for (let t = offset; t < sec - 0.05; t += per) {
+      const i0 = Math.round(t * sr);
+      for (let k = 0; k < 1500 && i0 + k < buf.length; k++) {
+        const e = Math.exp(-k / 300);
+        buf[i0 + k] += Math.sin((2 * Math.PI * 120 * k) / sr) * e * 0.8 + (Math.random() * 2 - 1) * e * 0.3;
+      }
+    }
+    return buf;
+  };
+  for (const bpm of [72, 96, 120, 150]) {
+    const r = estimateTempo(clickTrack(bpm, 16), sr, { startSec: 0, endSec: 16 });
+    assert.ok(r, 'no tempo for ' + bpm);
+    assert.ok(Math.abs(r.bpm - bpm) < 3, `click ${bpm} -> ${r.bpm}`);
+    assert.ok(r.confidence > 0.5, 'confidence ' + r.confidence);
+    assert.ok(Math.abs(r.offsetSec - 0.25) < 0.08, `offset ${bpm} -> ${r.offsetSec}`);
+  }
+  const demo = synthesizeDemoSong(sr);
+  const r2 = estimateTempo(demo, sr, { startSec: 0, endSec: 20 });
+  assert.ok(Math.abs(r2.bpm - 96) < 3, 'demo bpm ' + r2.bpm);
+  assert.ok(r2.candidates.length >= 1);
+  assert.equal(estimateTempo(new Float32Array(sr), sr, { startSec: 0, endSec: 1 }), null);
+});
+ok('sheet: buildMultiPagePdf structure (2 pages)', () => {
+  const jpg = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 9, 8, 7, 0xFF, 0xD9]);
+  const pdf = buildMultiPagePdf([
+    { jpegBytes: jpg, w: 1600, h: 1000 },
+    { jpegBytes: jpg, w: 1600, h: 2000 },
+  ]);
+  const text = Buffer.from(pdf).toString('latin1');
+  assert.ok(text.startsWith('%PDF-1.4'));
+  assert.ok(text.includes('/Count 2'));
+  assert.ok(text.includes('/Kids [3 0 R 6 0 R]'));
+  assert.ok(text.includes('/MediaBox [0 0 595.28 372.05]'));
+  assert.ok(text.includes('/MediaBox [0 0 595.28 744.1]'));
+  const m = text.match(/startxref\n(\d+)\n%%EOF/);
+  const xrefPos = Number(m[1]);
+  const table = text.slice(xrefPos).split('\n');
+  assert.equal(table[1], '0 9');
+  for (let i = 1; i <= 8; i++) {
+    const off = Number(table[2 + i].slice(0, 10));
+    assert.ok(text.slice(off, off + 20).startsWith(`${i} 0 obj`), `obj ${i} offset`);
+  }
+  assert.throws(() => buildMultiPagePdf([]));
 });
 ok('theory lessons sane', () => {
   assert.equal(THEORY_STAGES.length, 3);

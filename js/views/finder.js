@@ -1,6 +1,7 @@
 // 找谱（爬虫）：后端 Edge Function 搜吉他社 + Ultimate Guitar，抓谱页内容
 import * as store from '../store.js';
-import { esc } from '../util.js';
+import * as fileStore from '../fileStore.js';
+import { esc, uid } from '../util.js';
 
 const API = '/functions/v1/app';
 
@@ -168,7 +169,9 @@ export function mount(root, app) {
       <div class="toolbar fd-actions">
         <button class="btn btn-accent btn-sm" type="button" id="fdSave">保存到谱库</button>
         <a class="btn btn-sm btn-link" id="fdOpenSrc" target="_blank" rel="noopener noreferrer">打开原页面</a>
-        <button class="btn btn-sm" type="button" id="fdGoImport" hidden>去曲库导入本地谱文件 →</button>
+        <label class="btn btn-accent btn-sm file-btn" id="fdPickFile" hidden>选择已下载的 GTP / 谱文件直接看谱
+          <input type="file" id="fdFile" accept=".gp,.gp3,.gp4,.gp5,.gpx,.gp7,.xml,.musicxml,.mxl,.pdf,.atex,.tex,.png,.jpg,.jpeg,.webp" hidden>
+        </label>
       </div>
     `;
   }
@@ -189,17 +192,44 @@ export function mount(root, app) {
       body = `<div class="fd-meta-line">${esc(SOURCE_LABEL[d.source] || d.source || '')}${d.artist ? ' · ' + esc(d.artist) : ''}</div>
         ${d.summary ? `<p class="fd-summary">${esc(d.summary)}</p>` : ''}
         <div class="fd-linkcard">
-          <strong>这份是文件版（GTP / PDF 等），不能在线直接看</strong>
-          <p class="hint">${d.note ? esc(d.note) + ' ' : ''}办法：点下面“打开原页面”把文件（.gp5 / .gpx / .pdf）下载到手机，再回“曲库”点“导入谱文件”，就能像 Guitar Pro 一样看谱和播放。${files.length ? ' 页面里找到的文件：' + files.map(esc).join('、') : ''}</p>
+          <strong>这份是文件版（GTP / PDF 等）：下载后可在 App 内直接看谱</strong>
+          <p class="hint">吉他社的 GTP 附件需要登录才能下载（我们不做绕过登录）。步骤：① 点下面“打开原页面”登录并下载 .gp5 / .gpx / .pdf；② 回到这里点「选择已下载的 GTP / 谱文件直接看谱」，选刚下载的文件——直接在 App 里像 Guitar Pro 一样看谱/播放，还能在曲库点“导出 PDF”。${d.note ? ' ' + esc(d.note) : ''}${files.length ? ' 页面里找到的文件：' + files.map(esc).join('、') : ''}</p>
         </div>`;
     }
     detailBody.innerHTML = body + libraryActionsHTML() + (src ? '' : '');
     const openBtn = $('#fdOpenSrc');
     if (openBtn && src) openBtn.href = src; else if (openBtn) openBtn.hidden = true;
-    const goImport = $('#fdGoImport');
-    if (goImport) {
-      goImport.hidden = d.kind !== 'link';
-      goImport.addEventListener('click', () => app.navigate('scores'));
+    const pickFile = $('#fdPickFile');
+    if (pickFile) {
+      pickFile.hidden = d.kind !== 'link';
+      const bin = $('#fdFile');
+      if (bin) {
+        bin.addEventListener('change', async () => {
+          const f = bin.files && bin.files[0];
+          bin.value = '';
+          if (!f) return;
+          try {
+            const name = f.name || '谱文件';
+            const ext = (name.match(/\.[^.]+$/) || [''])[0].toLowerCase();
+            let kind = '';
+            if (/^\.(gp|gp3|gp4|gp5|gpx|gp7|xml|musicxml|mxl)$/.test(ext)) kind = 'gp';
+            else if (ext === '.pdf') kind = 'pdf';
+            else if (ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp') kind = 'img';
+            else if (ext === '.atex' || ext === '.tex') kind = 'tex';
+            if (!kind) { setStatus('不支持的文件类型：请选 .gp3/.gp4/.gp5/.gpx/.gp7/.musicxml/.pdf/.atex 或图片。', 'warn'); return; }
+            const bytes = kind === 'tex' ? new TextEncoder().encode(await f.text()) : await f.arrayBuffer();
+            const id = uid();
+            const mime = kind === 'pdf' ? 'application/pdf' : kind === 'img' ? (f.type || 'image/png') : kind === 'tex' ? 'text/plain' : 'application/octet-stream';
+            await fileStore.putFile({ id, name, mime, kind, bytes, createdAt: Date.now() });
+            const title = name.replace(/\.[^.]+$/, '');
+            store.addLibraryItem({ type: 'file', title, fileId: id, kind, size: bytes.byteLength || bytes.length, source: d.title || '找谱导入' });
+            setStatus(`已导入「${name}」，正在曲库打开看谱…`);
+            app.navigate('scores', { fileId: id });
+          } catch (err) {
+            setStatus('导入失败：' + (err && err.message ? err.message : err), 'warn');
+          }
+        });
+      }
     }
     const saveBtn = $('#fdSave');
     if (saveBtn) {

@@ -3,10 +3,13 @@ package com.fretlab.app;
 import android.content.Context;
 import android.content.res.AssetManager;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -14,11 +17,15 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.Map;
 import java.util.TimeZone;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -44,13 +51,14 @@ public final class LocalServer {
     private final Context appContext;
     private final AssetManager assets;
     private final UpdateListener updateListener;
-    private String versionName = "1.6";
-    private int versionCode = 7;
+    private String versionName = "1.7";
+    private int versionCode = 8;
     private ServerSocket serverSocket;
     private Thread acceptThread;
     private ExecutorService pool;
     private volatile boolean running = false;
     private int port = 0;
+    private final Map<String, JSONObject> sepJobs = new ConcurrentHashMap<>();
 
     public LocalServer(Context context, UpdateListener listener) {
         this.appContext = context.getApplicationContext();
@@ -125,6 +133,8 @@ public final class LocalServer {
         String target;
         String path;
         String query;
+        byte[] body;
+        int contentLength;
     }
 
     private void handleClient(Socket socket) {
@@ -136,12 +146,21 @@ public final class LocalServer {
                 socket.close();
                 return;
             }
-            // 读完请求头
+            // 读完请求头（记下 Content-Length，供 POST /api/separate 读二进制体）
+            int contentLength = 0;
             while (true) {
                 String line = readLine(in);
                 if (line == null || line.isEmpty()) break;
+                String low = line.toLowerCase(Locale.ROOT);
+                if (low.startsWith("content-length:")) {
+                    try {
+                        contentLength = Integer.parseInt(line.substring(line.indexOf(':') + 1).trim());
+                    } catch (Exception ignored) {
+                    }
+                }
             }
             Req req = new Req();
+            req.contentLength = contentLength;
             String[] parts = reqLine.split(" ");
             if (parts.length < 2) {
                 socket.close();
@@ -159,7 +178,30 @@ public final class LocalServer {
             }
             req.path = urlDecode(req.path);
             OutputStream out = socket.getOutputStream();
-            if (!"GET".equals(req.method) && !"HEAD".equals(req.method)) {
+            boolean isSepPost = "POST".equals(req.method) && "/functions/v1/app/api/separate".equals(req.path);
+            if (isSepPost) {
+                if (contentLength <= 0 || contentLength > 16 * 1024 * 1024) {
+                    sendJson(out, 413, new JSONObject().put("ok", false).put("message", "音频片段太大（最多 16MB）"), null);
+                    out.flush();
+                    socket.close();
+                    return;
+                }
+                byte[] body = new byte[contentLength];
+                int off = 0;
+                while (off < contentLength) {
+                    int n = in.read(body, off, contentLength - off);
+                    if (n < 0) break;
+                    off += n;
+                }
+                if (off < contentLength) {
+                    sendJson(out, 400, new JSONObject().put("ok", false).put("message", "请求体不完整"), null);
+                    out.flush();
+                    socket.close();
+                    return;
+                }
+                req.body = body;
+                handleApi(out, req);
+            } else if (!"GET".equals(req.method) && !"HEAD".equals(req.method)) {
                 sendJson(out, 405, new JSONObject().put("ok", false).put("error", "method_not_allowed"), "GET");
             } else if (req.path.startsWith("/functions/v1/app")) {
                 handleApi(out, req);
@@ -232,8 +274,34 @@ public final class LocalServer {
             sendBytes(out, 200, "application/octet-stream", data, "no-store", "HEAD".equals(req.method));
             return;
         }
+        if ("/__local/stem".equals(req.path)) {
+            String id = param(req.query, "id");
+            String name = param(req.query, "name");
+            if (!id.matches("[a-z0-9]{4,40}") || !name.matches("[a-z]+")) {
+                sendText(out, 400, "text/plain; charset=utf-8", "bad params");
+                return;
+            }
+            File f = new File(new File(new File(appContext.getCacheDir(), "stems"), id), name + ".wav");
+            if (!f.exists()) {
+                sendText(out, 404, "text/plain; charset=utf-8", "not found");
+                return;
+            }
+            byte[] data = new byte[(int) f.length()];
+            FileInputStream fis = new FileInputStream(f);
+            int off = 0;
+            while (off < data.length) {
+                int n = fis.read(data, off, data.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+            fis.close();
+            sendBytes(out, 200, "audio/wav", data, "no-store", "HEAD".equals(req.method));
+            return;
+        }
         sendText(out, 404, "text/plain; charset=utf-8", "not found");
     }
+
+    /* ---------- 谱面导出所需的图片/文本代理不用变；分轨任务见 handleApi ---------- */
 
     /* ---------- 静态文件 ---------- */
     private void handleStatic(OutputStream out, Req req) throws Exception {
@@ -361,6 +429,67 @@ public final class LocalServer {
                 if (updateListener != null) updateListener.onUpdateReady();
                 return;
             }
+            if ("/api/separate".equals(rel)) {
+                if (!"POST".equals(req.method) || req.body == null) {
+                    sendJson(out, 405, new JSONObject().put("ok", false).put("message", "请用 POST 提交 44.1kHz 立体声 Float32 PCM"), "POST");
+                    return;
+                }
+                int sr = 44100;
+                try {
+                    sr = Integer.parseInt(param(req.query, "sr"));
+                } catch (Exception ignored) {
+                }
+                if (sr != 44100) {
+                    sendJson(out, 400, new JSONObject().put("ok", false).put("message", "只支持 44100Hz 输入"), null);
+                    return;
+                }
+                int frames = req.body.length / 8; // 2 声道 × float32
+                if (frames < 44100) { // 少于 1 秒
+                    sendJson(out, 400, new JSONObject().put("ok", false).put("message", "音频片段太短（至少 1 秒）"), null);
+                    return;
+                }
+                final float[] stereo = new float[frames * 2];
+                ByteBuffer.wrap(req.body).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(stereo);
+                final String jobId = "s" + Long.toString(System.currentTimeMillis(), 36) + Integer.toString((int) (Math.random() * 1296), 36);
+                final JSONObject job = new JSONObject();
+                job.put("ok", true);
+                job.put("state", "running");
+                job.put("progress", 0.0);
+                job.put("message", "准备中…");
+                job.put("chunks", Math.max(1, (int) Math.ceil((frames - 85995) / 257985.0)));
+                sepJobs.put(jobId, job);
+                if (sepJobs.size() > 6) {
+                    for (String k : sepJobs.keySet()) {
+                        if (!k.equals(jobId)) {
+                            sepJobs.remove(k);
+                            if (sepJobs.size() <= 4) break;
+                        }
+                    }
+                }
+                Thread t = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        runSeparationJob(jobId, job, stereo, frames);
+                    }
+                }, "fretlab-sep");
+                t.start();
+                sendJson(out, 200, new JSONObject().put("ok", true).put("jobId", jobId), null);
+                return;
+            }
+            if ("/api/separate-status".equals(rel)) {
+                String id = param(req.query, "id");
+                JSONObject job = sepJobs.get(id);
+                if (job == null) {
+                    sendJson(out, 404, new JSONObject().put("ok", false).put("message", "分轨任务不存在或已过期"), null);
+                    return;
+                }
+                JSONObject copy;
+                synchronized (job) {
+                    copy = new JSONObject(job.toString());
+                }
+                sendJson(out, 200, copy, null);
+                return;
+            }
             sendJson(out, 404, new JSONObject().put("ok", false).put("error", "not_found"), null);
         } catch (Crawler.CrawlerError ce) {
             JSONObject o = new JSONObject();
@@ -377,6 +506,79 @@ public final class LocalServer {
             o.put("message", msg);
             sendJson(out, 502, o, null);
         }
+    }
+
+    /* ---------- 分轨任务 ---------- */
+    private void updateSepJob(JSONObject job, String state, float progress, String message, int chunks) {
+        synchronized (job) {
+            try {
+                job.put("state", state);
+                job.put("progress", Math.round(progress * 1000) / 1000.0);
+                if (message != null) job.put("message", message);
+                if (chunks > 0) job.put("chunks", chunks);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void runSeparationJob(final String id, final JSONObject job, final float[] stereo, final int frames) {
+        try {
+            File model = StemSeparator.ensureModel(appContext, new StemSeparator.ProgressListener() {
+                @Override
+                public void onProgress(float progress, String message) {
+                    updateSepJob(job, "running", progress * 0.2f, message, 0);
+                }
+            });
+            File root = new File(appContext.getCacheDir(), "stems");
+            File outDir = new File(root, id);
+            // 只保留最新一次分轨结果，清理旧目录
+            File[] olds = root.listFiles();
+            if (olds != null) {
+                for (File f : olds) {
+                    if (f.isDirectory() && !f.getName().equals(id)) deleteDir(f);
+                }
+            }
+            if (!outDir.exists()) outDir.mkdirs();
+            StemSeparator.Result res = StemSeparator.separate(model, stereo, frames, outDir, new StemSeparator.ProgressListener() {
+                @Override
+                public void onProgress(float progress, String message) {
+                    updateSepJob(job, "running", 0.2f + progress * 0.8f, message, 0);
+                }
+            });
+            JSONArray arr = new JSONArray();
+            for (String name : res.names) {
+                JSONObject s = new JSONObject();
+                s.put("id", name);
+                s.put("url", "/__local/stem?id=" + id + "&name=" + name);
+                s.put("seconds", res.seconds);
+                arr.put(s);
+            }
+            synchronized (job) {
+                job.put("state", "done");
+                job.put("progress", 1.0);
+                job.put("ms", res.ms);
+                job.put("stems", arr);
+                job.put("message", "分轨完成");
+            }
+        } catch (Exception e) {
+            synchronized (job) {
+                try {
+                    job.put("state", "error");
+                    job.put("message", e.getMessage() == null ? e.toString() : e.getMessage());
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private static void deleteDir(File dir) {
+        File[] list = dir.listFiles();
+        if (list != null) {
+            for (File f : list) {
+                if (f.isDirectory()) deleteDir(f); else f.delete();
+            }
+        }
+        dir.delete();
     }
 
     private static String isoNow() {

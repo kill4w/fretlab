@@ -245,6 +245,11 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public boolean hasSeparator() {
+            return true;
+        }
     }
 
     /* ============================================================

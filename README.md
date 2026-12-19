@@ -9,10 +9,9 @@
 | 练习台 | 指板地图（音阶高亮 + 点击发声）、调音器（麦克风听音）、节拍器（细分 / 渐进提速 / Tap）、和弦库（指法图 + 和弦进行跟弹）、效果器/音箱模拟（Clean / Crunch / Rock / Metal / Lead，增益失真 → 三段均衡 → 合成箱体卷积 → 延迟，参数可调，支持选 USB 音频输入设备）、录音机（WAV 存本机，开监听录效果后的湿声） |
 | 跟弹练习 | 8 条基础练习句 + 20 条风格乐句（布鲁斯/摇滚/五声/放克），麦克风逐音判音高与拍子，连续达标自动提速 |
 | Jam 伴奏 | 布鲁斯 12 小节 / 流行 G-D-Em-C / 摇滚 Em-C-G-D / 放克 A9 实时合成伴奏循环；当前和弦 + 推荐音阶指板；开麦提示“在不在调”；录即兴 |
-| 曲库 | 14 首内置谱（公版旋律 + 原创练习曲），alphaTab 引擎渲染（六线谱 / 五线谱+六线谱 / 仅五线谱）、光标跟随、播放、变速、循环；支持导入 `.gp3/.gp4/.gp5/.gpx/.gp7/MusicXML/alphaTex/PDF` |
-| 扒歌室 | 本地音频变速循环（App 内“从手机音乐库选择”或系统文件选择器）、调性 + 和弦草稿（可改、和弦切分可选每小节/每 2 拍/每拍、和弦谱视图）、自动扒谱：**AI 档**离线 Basic Pitch 神经网络（复音：和弦/双音/分解和弦，可调试灵敏度与试听）、**快速档**逐帧 YIN 单音、听写板（点指板记音 → 一键生成六线谱）、自动分配弦/品 → 生成六线谱（alphaTex）或乐谱图 PNG / PDF 存进谱库 |
-| 曲库 | 14 首内置谱（公版旋律 + 原创练习曲），alphaTab 引擎渲染（六线谱 / 五线谱+六线谱 / 仅五线谱）、光标跟随、播放、变速、循环；支持导入 `.gp3/.gp4/.gp5/.gpx/.gp7/MusicXML/alphaTex/PDF/图片谱`；生成的六线谱可“保存此谱到谱库” |
-| 找谱 | 爬虫搜 吉他社（中文歌）+ Ultimate Guitar（英文歌）；能直接看的图片谱/文字谱优先显示；GTP 文件可下载后导入本地看 |
+| 曲库 | 14 首内置谱（公版旋律 + 原创练习曲），alphaTab 引擎渲染（六线谱 / 五线谱+六线谱 / 仅五线谱）、光标跟随、播放、变速、循环；支持导入 `.gp3/.gp4/.gp5/.gpx/.gp7/MusicXML/alphaTex/PDF/图片谱`；生成的六线谱可“保存此谱到谱库”；看谱页「导出 PDF」（alphaTab 分页渲染 → 多页 PDF 存谱库，内置谱/GP/AI 谱通用） |
+| 扒歌室 | 本地音频变速循环（App 内“从手机音乐库选择”或系统文件选择器）、调性 + 和弦草稿（可改、和弦切分可选每小节/每 2 拍/每拍、和弦谱视图）、**自动测速 + 自动对齐第 1 小节起点**、自动扒谱：**AI 档**离线 Basic Pitch 神经网络（复音：和弦/双音/分解和弦，灵敏度三档与试听）、**快速档**逐帧 YIN 单音、**结果可编辑**（逐音删/改弦品、点指板补音）→ 生成六线谱（alphaTex）或乐谱图 PNG / PDF 存进谱库；**分轨扒谱（仅安卓 App）**：离线 htdemucs_6s ONNX 把片段拆成 鼓/贝斯/其他/人声/吉他/钢琴 6 轨，可试听、选一条设为当前音频再 AI 扒谱（模型首次联网下载约 130MB，建议 8GB 内存手机） |
+| 找谱 | 爬虫搜 吉他社（中文歌）+ Ultimate Guitar（英文歌）；能直接看的图片谱/文字谱优先显示；GTP 结果卡片支持「选择已下载的 GTP / 谱文件直接看谱」（吉他社附件需登录下载，App 不绕过登录；下载后一键导入 alphaTab 看谱/播放，并可导出 PDF）；谱库里的文本谱/图片谱可「存为 PDF」 |
 | 课程 | 实操衔接课 18 节 + 乐理课堂 12 课（3 阶段、带小测与掌握进度），可直接跳转到对应工具/练习/曲目 |
 | 我的 | 练习统计、谱库、跟弹成绩、版本检查与一键升级（GitHub Release） |
 
@@ -48,12 +47,15 @@ node dev/serve.mjs          # 本地联调：http://127.0.0.1:4173/（静态 + �
 ## 发版与 App 内升级
 
 - 打 tag（如 `v1.5`）并创建 GitHub Release，把 `FretLab.apk` 挂到该 Release 附件
-- App 的“我的 → 关于与升级”会读 `api.github.com/repos/kill4w/fretlab/releases/latest`，比较版本号后一键下载并由系统安装；下载时 GitHub 直连、gh-proxy 中继都失败会兜底改下自家站点 `/download/FretLab.apk`；检查更新失败会切自家站点 `update.json`
+- App 的“我的 → 关于与升级”会读 `api.github.com/repos/kill4w/fretlab/releases/latest`，比较版本号后一键下载并由系统安装；下载依次尝试 GitHub 直连 → gh-proxy 中继 → jsDelivr 镜像（仓库内 `apk/FretLab.apk`）→ 自家站点 `/download/FretLab.apk`；检查更新失败会切自家站点 `update.json`（其中 `apkPath` 可直接写绝对 URL）
+- APK 约 16MB（内置 ONNX Runtime 压缩后 13MB）；站点发布对 20MB 级产物会上传超时，所以浏览器下载走 jsDelivr 镜像（`https://cdn.jsdelivr.net/gh/kill4w/fretlab@main/apk/FretLab.apk`）或 GitHub Release 附件
 - 仓库私有化会导致匿名检查失效，请保持 Public
 
 ## 第三方声明
 
 - [alphaTab](https://alphatab.net) v1.9.0 — MPL-2.0（谱面渲染/播放，署名保留在谱面内）
 - [Basic Pitch](https://github.com/spotify/basic-pitch)（`@spotify/basic-pitch` 1.0.1 网页版 + TensorFlow.js 3.21，Apache-2.0，版权 Spotify AB）— 离线复音扒谱模型（`vendor/basicpitch/` 内含 LICENSE）
+- [ONNX Runtime](https://onnxruntime.ai)（`com.microsoft.onnxruntime:onnxruntime-android` 1.32.0，MIT）— 安卓端分轨推理运行时
+- [htdemucs_6s ONNX](https://huggingface.co/alekshandru/htdemucs-6s-onnx)（MIT 许可的社区导出；算法来自 [Demucs](https://github.com/facebookresearch/demucs)，MIT）— 6 轨音源分离模型（`htdemucs_6s_fp16weights.onnx`，约 130MB，App 首次分轨时联网下载，不随 APK 打包）
 - [pdf.js](https://mozilla.github.io/pdf.js/) — Apache-2.0（PDF 渲染）
 - 公版旋律（小星星、欢乐颂、两只老虎、生日快乐、新年好、铃儿响叮当、送别、绿袖子）仅作教学编排
