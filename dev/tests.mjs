@@ -394,7 +394,7 @@ ok('estimateTempo: click tracks & demo song', () => {
       const i0 = Math.round(t * sr);
       for (let k = 0; k < 1500 && i0 + k < buf.length; k++) {
         const e = Math.exp(-k / 300);
-        buf[i0 + k] += Math.sin((2 * Math.PI * 120 * k) / sr) * e * 0.8 + (Math.random() * 2 - 1) * e * 0.3;
+        buf[i0 + k] += Math.sin((2 * Math.PI * 120 * k) / sr) * e * 0.8 + Math.sin(k * 0.37) * e * 0.3;
       }
     }
     return buf;

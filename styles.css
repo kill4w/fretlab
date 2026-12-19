@@ -657,6 +657,13 @@ select:hover, .text-input:hover, .textarea:hover { border-color: color-mix(in sr
 .mel-edit-item .mel-string,
 .mel-edit-item .mel-fret { width: auto; padding: 3px 6px; font-size: 13px; }
 .mel-edit-item .mel-fret { width: 64px; }
+.mel-edit-item .draft-play {
+  padding: 2px 9px; border-radius: 8px;
+  border: 1px solid var(--site-border);
+  background: color-mix(in srgb, var(--site-bg) 55%, transparent);
+  color: var(--site-fg); cursor: pointer; font-size: 12px; line-height: 1.4;
+}
+.mel-edit-item .draft-play:hover { border-color: var(--site-accent); color: var(--site-accent); }
 .mel-edit-item .draft-note { min-width: 44px; }
 .stem-list { display: grid; gap: 8px; margin: 10px 0; }
 .stem-item {

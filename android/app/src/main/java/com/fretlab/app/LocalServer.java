@@ -51,8 +51,8 @@ public final class LocalServer {
     private final Context appContext;
     private final AssetManager assets;
     private final UpdateListener updateListener;
-    private String versionName = "1.7";
-    private int versionCode = 8;
+    private String versionName = "1.8";
+    private int versionCode = 9;
     private ServerSocket serverSocket;
     private Thread acceptThread;
     private ExecutorService pool;
@@ -178,15 +178,16 @@ public final class LocalServer {
             }
             req.path = urlDecode(req.path);
             OutputStream out = socket.getOutputStream();
-            boolean isSepPost = "POST".equals(req.method) && "/functions/v1/app/api/separate".equals(req.path);
+            boolean isSepPost = "POST".equals(req.method)
+                    && ("/functions/v1/app/api/separate".equals(req.path) || "/functions/v1/app/api/separate-upload".equals(req.path));
             if (isSepPost) {
-                if (contentLength <= 0 || contentLength > 16 * 1024 * 1024) {
-                    sendJson(out, 413, new JSONObject().put("ok", false).put("message", "音频片段太大（最多 16MB）"), null);
+                if (contentLength > 16 * 1024 * 1024) {
+                    sendJson(out, 413, new JSONObject().put("ok", false).put("message", "音频分片太大（每片最多 16MB）"), null);
                     out.flush();
                     socket.close();
                     return;
                 }
-                byte[] body = new byte[contentLength];
+                byte[] body = new byte[Math.max(0, contentLength)];
                 int off = 0;
                 while (off < contentLength) {
                     int n = in.read(body, off, contentLength - off);
@@ -429,9 +430,83 @@ public final class LocalServer {
                 if (updateListener != null) updateListener.onUpdateReady();
                 return;
             }
-            if ("/api/separate".equals(rel)) {
+            if ("/api/separate-upload".equals(rel)) {
                 if (!"POST".equals(req.method) || req.body == null) {
-                    sendJson(out, 405, new JSONObject().put("ok", false).put("message", "请用 POST 提交 44.1kHz 立体声 Float32 PCM"), "POST");
+                    sendJson(out, 405, new JSONObject().put("ok", false).put("message", "请 POST 上传 PCM 分片"), "POST");
+                    return;
+                }
+                String upId = param(req.query, "id");
+                if (!upId.matches("[a-z0-9]{6,32}")) {
+                    sendJson(out, 400, new JSONObject().put("ok", false).put("message", "上传 id 不合法"), null);
+                    return;
+                }
+                File f = new File(appContext.getCacheDir(), "sep-in-" + upId + ".pcm");
+                long cur = f.exists() ? f.length() : 0;
+                if (cur + req.body.length > 260L * 1024 * 1024) {
+                    sendJson(out, 413, new JSONObject().put("ok", false).put("message", "歌曲太长（上限约 6 分钟）"), null);
+                    f.delete();
+                    return;
+                }
+                java.io.FileOutputStream fos = new java.io.FileOutputStream(f, true);
+                fos.write(req.body);
+                fos.close();
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("bytes", cur + req.body.length);
+                sendJson(out, 200, o, null);
+                return;
+            }
+            if ("/api/separate".equals(rel)) {
+                if (!"POST".equals(req.method)) {
+                    sendJson(out, 405, new JSONObject().put("ok", false).put("message", "请用 POST"), "POST");
+                    return;
+                }
+                String upId = param(req.query, "id");
+                if (!upId.isEmpty()) {
+                    if (!upId.matches("[a-z0-9]{6,32}")) {
+                        sendJson(out, 400, new JSONObject().put("ok", false).put("message", "上传 id 不合法"), null);
+                        return;
+                    }
+                    int frames2 = 0;
+                    try {
+                        frames2 = Integer.parseInt(param(req.query, "frames"));
+                    } catch (Exception ignored) {
+                    }
+                    File pcmFile = new File(appContext.getCacheDir(), "sep-in-" + upId + ".pcm");
+                    if (frames2 < 44100 || !pcmFile.exists() || pcmFile.length() < (long) frames2 * 8L) {
+                        sendJson(out, 400, new JSONObject().put("ok", false).put("message", "上传的音频不完整，请重新分轨"), null);
+                        return;
+                    }
+                    final String jobId2 = "s" + Long.toString(System.currentTimeMillis(), 36) + Integer.toString((int) (Math.random() * 1296), 36);
+                    final JSONObject job2 = new JSONObject();
+                    job2.put("ok", true);
+                    job2.put("state", "running");
+                    job2.put("progress", 0.0);
+                    job2.put("message", "准备中…");
+                    job2.put("chunks", Math.max(1, (int) Math.ceil((frames2 - 85995) / 257985.0)));
+                    sepJobs.put(jobId2, job2);
+                    if (sepJobs.size() > 6) {
+                        for (String k : sepJobs.keySet()) {
+                            if (!k.equals(jobId2)) {
+                                sepJobs.remove(k);
+                                if (sepJobs.size() <= 4) break;
+                            }
+                        }
+                    }
+                    final File pcmFinal = pcmFile;
+                    final int framesFinal = frames2;
+                    Thread t2 = new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            runSeparationJobFile(jobId2, job2, pcmFinal, framesFinal, upId);
+                        }
+                    }, "fretlab-sep");
+                    t2.start();
+                    sendJson(out, 200, new JSONObject().put("ok", true).put("jobId", jobId2), null);
+                    return;
+                }
+                if (req.body == null) {
+                    sendJson(out, 405, new JSONObject().put("ok", false).put("message", "请先上传 PCM（/api/separate-upload）再用 id 启动"), "POST");
                     return;
                 }
                 int sr = 44100;
@@ -568,6 +643,58 @@ public final class LocalServer {
                 } catch (Exception ignored) {
                 }
             }
+        }
+    }
+
+    /** 流式整首分轨任务：从上传的 PCM 文件边算边写 WAV，内存只占一个 7.8s chunk */
+    private void runSeparationJobFile(final String id, final JSONObject job, final File pcmFile, final int frames, final String upId) {
+        try {
+            File model = StemSeparator.ensureModel(appContext, new StemSeparator.ProgressListener() {
+                @Override
+                public void onProgress(float progress, String message) {
+                    updateSepJob(job, "running", progress * 0.2f, message, 0);
+                }
+            });
+            File root = new File(appContext.getCacheDir(), "stems");
+            File outDir = new File(root, id);
+            File[] olds = root.listFiles();
+            if (olds != null) {
+                for (File f : olds) {
+                    if (f.isDirectory() && !f.getName().equals(id)) deleteDir(f);
+                }
+            }
+            if (!outDir.exists()) outDir.mkdirs();
+            StemSeparator.Result res = StemSeparator.separateFromFile(model, pcmFile, frames, outDir, new StemSeparator.ProgressListener() {
+                @Override
+                public void onProgress(float progress, String message) {
+                    updateSepJob(job, "running", 0.2f + progress * 0.8f, message, 0);
+                }
+            });
+            JSONArray arr = new JSONArray();
+            for (String name : res.names) {
+                JSONObject s = new JSONObject();
+                s.put("id", name);
+                s.put("url", "/__local/stem?id=" + id + "&name=" + name);
+                s.put("seconds", res.seconds);
+                arr.put(s);
+            }
+            synchronized (job) {
+                job.put("state", "done");
+                job.put("progress", 1.0);
+                job.put("ms", res.ms);
+                job.put("stems", arr);
+                job.put("message", "分轨完成");
+            }
+        } catch (Exception e) {
+            synchronized (job) {
+                try {
+                    job.put("state", "error");
+                    job.put("message", e.getMessage() == null ? e.toString() : e.getMessage());
+                } catch (Exception ignored) {
+                }
+            }
+        } finally {
+            try { pcmFile.delete(); } catch (Exception ignored) { }
         }
     }
 
