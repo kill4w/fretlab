@@ -153,7 +153,7 @@ export function mount(root, app) {
         </div>
         <div class="fb-wrap fb-wrap--compact" id="stMelFb" hidden></div>
         <ol class="draft-list mel-edit-list" id="stMelList"></ol>
-        <p class="hint">这里可以逐音删掉错音、改弦/品；每行点 ▶ 会弹出这个音的吉他参考音（对照原曲听是不是这个音）；打开“点指板补音”后，播放到想加音的位置点指板即可补一个音。改完直接点“生成六线谱 / 生成乐谱图”就用修改后的结果。</p>
+        <p class="hint">这里可以逐音删掉错音、改弦/品；每行点 ▶ 做 A/B 对照（先放原曲那一下，再弹这个音，听像不像同一个音）；打开“点指板补音”后，播放到想加音的位置点指板即可补一个音。改完直接点“生成六线谱 / 生成乐谱图”就用修改后的结果。</p>
       </div>
       <div id="stMelPreview" hidden>
         <div class="mel-preview-wrap"><img id="stMelImgEl" class="sheet-img" alt="自动扒谱乐谱图"></div>
@@ -889,7 +889,7 @@ export function mount(root, app) {
       <li class="draft-item mel-edit-item" data-note-row="${i}">
         <span class="draft-time">${fmtTimeMs(n.t)}</span>
         <span class="draft-note"><b>${esc(noteDisplay(openMidi('standard', n.string) + n.fret))}</b></span>
-        <button type="button" class="draft-play" data-note-play="${i}" aria-label="试听这个音" title="弹出这个音的吉他参考音，对照原曲听">▶</button>
+        <button type="button" class="draft-play" data-note-play="${i}" aria-label="A/B 对照试听" title="A/B 对照：先放原曲那一下，再弹这个音，对照听像不像">▶</button>
         <select class="mel-string" data-note-string="${i}" aria-label="弦">${STRING_LABELS.map((l, s) => `<option value="${s}">${l}</option>`).join('')}</select>
         <input type="number" class="num-input mel-fret" data-note-fret="${i}" min="0" max="24" step="1" value="${n.fret}" aria-label="品位">
         <span class="hint">品</span>
@@ -919,8 +919,16 @@ export function mount(root, app) {
       const n = st.melody.notes[Number(playB.dataset.notePlay)];
       if (n) {
         resumeAudio();
-        pluck(openMidi('standard', n.string) + n.fret, { gain: 0.9 });
-        msg(`试听：${noteDisplay(n.midi)} · ${STRING_LABELS[n.string]} ${n.fret} 品 —— 对照原曲听听是不是这个音。`);
+        if (st.samples) {
+          const seekTo = Math.max(0, n.t - 0.35);
+          audioEl.currentTime = seekTo;
+          audioEl.play().catch(() => {});
+          pluck(openMidi('standard', n.string) + n.fret, { when: 0.95, gain: 0.95 });
+          msg(`A/B 对照：先放原曲 ${fmtTimeMs(seekTo)} 附近约 0.8 秒，再弹识别结果 ${noteDisplay(n.midi)}（${STRING_LABELS[n.string]} ${n.fret} 品）—— 听听像不像同一个音；不像就改弦/品或删掉。`);
+        } else {
+          pluck(openMidi('standard', n.string) + n.fret, { gain: 0.9 });
+          msg(`试听：${noteDisplay(n.midi)} · ${STRING_LABELS[n.string]} ${n.fret} 品 —— 对照原曲听听是不是这个音。`);
+        }
       }
       return;
     }

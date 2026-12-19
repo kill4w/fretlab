@@ -11,8 +11,8 @@ android {
         applicationId 'com.fretlab.app'
         minSdk 24
         targetSdk 34
-        versionCode 9
-        versionName '1.8'
+        versionCode 10
+        versionName '1.9'
         ndk {
             // 真机 arm64 单架构（x86_64 仅本地模拟器自测时才临时加上），减小 ONNX Runtime 体积
             abiFilters 'arm64-v8a'

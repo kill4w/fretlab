@@ -51,6 +51,13 @@ node dev/serve.mjs          # 本地联调：http://127.0.0.1:4173/（静态 + �
 - APK 约 16MB（内置 ONNX Runtime 压缩后 13MB）；站点发布对 20MB 级产物会上传超时，所以浏览器下载走 jsDelivr 镜像（`https://cdn.jsdelivr.net/gh/kill4w/fretlab@main/apk/FretLab.apk`）或 GitHub Release 附件
 - 仓库私有化会导致匿名检查失效，请保持 Public
 
+## 使用与维护（不依赖 Qoder 账号）
+
+- 所有产物都在外部、可独立使用：网站 `https://fretlab-5gp9ak1rbxj.qoder.zone`、APK 镜像 `https://cdn.jsdelivr.net/gh/kill4w/fretlab@main/apk/FretLab.apk`（+ GitHub Release 附件）、代码 `https://github.com/kill4w/fretlab`、分轨模型由 App 首次联网从 hf-mirror / HuggingFace 下载后存本机。App 运行、分轨、AI 扒谱、看谱全部离线本地完成，不需要 Qoder。
+- 手机端常见问题：① 整首分轨慢/费电（每 7.8 秒一段，3~4 分钟歌约 1~5 分钟）——先用“前 15 秒”或 AB 片段验证；② 第一次分轨要下 130MB 模型，网络差时重试或换 Wi-Fi；③ 分轨时占用内存较大，建议 8GB 内存手机；④ htdemucs_6s 的「吉他/钢琴」两轨是实验性拆分，钢琴常被分进吉他轨——按“哪条有声音”选轨，AI 扒谱不挑乐器；⑤ 真实歌曲的自动扒谱仍是草稿级，用“识别当前位置的音（音名）”“逐音 A/B 对照”“删/改/补音”人工修成能用的谱。
+- 课程页新增「练耳 · 音名听辨」：随机吉他音 → 选 C/D/E 或唱名，练“听到音就知道音名”，与扒歌室的“识别当前位置的音”配合使用。
+- 重新打包 / 发版步骤见上（`node dev/tests.mjs` → 同步 `dist` 与 `android/.../assets/www` → `gradle assembleRelease` → 更新 `dist/update.json` 与 `apk/FretLab.apk` → 发布站点 → push + tag + GitHub Release）。
+
 ## 第三方声明
 
 - [alphaTab](https://alphatab.net) v1.9.0 — MPL-2.0（谱面渲染/播放，署名保留在谱面内）
