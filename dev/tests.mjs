@@ -11,7 +11,7 @@ import {
 } from '../js/dsp.js';
 import { buildImagePdf, buildMultiPagePdf, quantizeNotesToBeats } from '../js/sheet.js';
 import { resampleLinear, postProcessBpNotes, polyToTabEvents, bpNotesToTab, BP_SAMPLE_RATE } from '../js/aiTranscribe.js';
-import { DRILLS } from '../js/data.js';
+import { DRILLS, LESSONS, SKILL_LESSONS } from '../js/data.js';
 import { buildScoreTex, draftToAlphaTex, chordChartText } from '../js/atex.js';
 import { SCORES } from '../js/scores.js';
 import { LICKS, LICK_STYLES } from '../js/licks.js';
@@ -433,6 +433,33 @@ ok('sheet: buildMultiPagePdf structure (2 pages)', () => {
     assert.ok(text.slice(off, off + 20).startsWith(`${i} 0 obj`), `obj ${i} offset`);
   }
   assert.throws(() => buildMultiPagePdf([]));
+});
+ok('v2.1: skill lessons, technique drills & classic riffs', () => {
+  const DRILL_IDS = new Set(DRILLS.map((d) => d.id));
+  const SCORE_IDS = new Set(SCORES.map((s) => s.id));
+  for (const id of ['slide-basic', 'hp-open', 'cross-hp', 'mute-open-combo', 'rhythm-sync']) {
+    assert.ok(DRILL_IDS.has(id), 'missing drill ' + id);
+  }
+  const sync = DRILLS.find((d) => d.id === 'rhythm-sync');
+  assert.deepEqual(sync.notes.map((n) => n.beat), [0, 0.75, 1.5, 2, 2.75, 3.5]);
+  for (const id of ['tech-slide', 'tech-bend', 'tech-rhythm-funk', 'riff-smoke', 'riff-seven', 'riff-iron-man', 'riff-back-in-black', 'riff-paranoid', 'riff-sandman']) {
+    assert.ok(SCORE_IDS.has(id), 'missing score ' + id);
+  }
+  assert.ok(SCORES.find((s) => s.id === 'tech-slide').tex.includes('{sl}'), 'slide effect');
+  assert.ok(SCORES.find((s) => s.id === 'tech-bend').tex.includes('{b (0 2)}'), 'bend effect');
+  assert.ok(SCORES.find((s) => s.id === 'tech-rhythm-funk').tex.includes('{pm}'), 'palm mute effect');
+  assert.ok(/节选/.test(SCORES.find((s) => s.id === 'riff-smoke').artist), 'riff attributed as excerpt');
+  assert.ok(SKILL_LESSONS.length >= 12, 'skill lesson count ' + SKILL_LESSONS.length);
+  const ids = new Set();
+  for (const l of SKILL_LESSONS) {
+    assert.ok(!ids.has(l.id), 'dup skill ' + l.id);
+    ids.add(l.id);
+    assert.ok(l.title && l.summary && l.points.length >= 3, l.id + ' content');
+    const a = l.action;
+    assert.ok(a && ['scores', 'drills', 'practice'].includes(a.view), l.id + ' action view');
+    if (a.drill) assert.ok(DRILL_IDS.has(a.drill), l.id + ' drill target ' + a.drill);
+    if (a.scoreId) assert.ok(SCORE_IDS.has(a.scoreId), l.id + ' score target ' + a.scoreId);
+  }
 });
 ok('theory lessons sane', () => {
   assert.equal(THEORY_STAGES.length, 3);

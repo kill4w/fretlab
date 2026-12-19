@@ -1,5 +1,5 @@
 // 课程：两套内容 —— 实操衔接课（18 节） + 乐理课堂（3 阶段 12 课，带小测） + 练耳·音名听辨
-import { LESSONS } from '../data.js';
+import { LESSONS, SKILL_LESSONS } from '../data.js';
 import { THEORY_LESSONS, THEORY_STAGES } from '../theoryData.js';
 import { pluck, resumeAudio } from '../audio.js';
 import * as store from '../store.js';
@@ -43,7 +43,7 @@ function earPositions(midi) {
 export function mount(root, app) {
   const initTab = (app.focus && app.focus.tab) || store.getSettings().learnTab || 'practical';
   const state = {
-    tab: ['theory', 'ear'].includes(initTab) ? initTab : 'practical',
+    tab: ['theory', 'ear', 'skills'].includes(initTab) ? initTab : 'practical',
   };
   const ear = {
     cur: null,
@@ -61,11 +61,12 @@ export function mount(root, app) {
       <div>
         <p class="eyebrow">LESSONS</p>
         <h2>课程</h2>
-        <p class="view-sub">三块内容：<b>实操衔接课</b> 18 节（护弦、强力和弦、推弦、扒歌、录音自查……每节都能跳到对应工具）；<b>乐理课堂</b> 12 课，从“认识音符”一路到“即兴与扒歌”，每课配小测；<b>练耳 · 音名听辨</b>——随机弹一个音，练到能直接说出它是 C/D/E 哪个音。</p>
+        <p class="view-sub">四块内容：<b>实操衔接课</b> 18 节；<b>电吉他技巧篇</b> 12 节（闷音→击勾弦→滑弦→推弦→揉弦→节奏与经典 Riff，每节直达跟弹练习或曲谱）；<b>乐理课堂</b> 12 课（每课配小测）；<b>练耳 · 音名听辨</b>——随机弹一个音，练到能直接说出它是 C/D/E 哪个音。</p>
       </div>
     </div>
     <div class="seg-tabs" id="lsTabs">
       <button type="button" class="seg-btn" data-tab="practical">实操衔接课</button>
+      <button type="button" class="seg-btn" data-tab="skills">电吉他技巧篇</button>
       <button type="button" class="seg-btn" data-tab="theory">乐理课堂</button>
       <button type="button" class="seg-btn" data-tab="ear">练耳 · 音名听辨</button>
     </div>
@@ -250,10 +251,36 @@ export function mount(root, app) {
     renderEarOptions();
   }
 
+  function renderSkills() {
+    lsBody.innerHTML = `
+      <div class="card skill-intro">
+        <p class="hint" style="margin:0">按“零基础电吉他技巧篇”的常见顺序整理：<b>五和弦/护弦 → 闷音 → 击弦勾弦 → 滑弦 → 推弦 → 揉弦 → 节奏与经典 Riff</b>。每节课点按钮可直接跳到跟弹练习或对应曲谱；文字为原创整理，参考公开教程（如 B 站“帅帅是把电吉他”技巧篇）的课程脉络。</p>
+      </div>
+      <div class="lesson-grid">
+        ${SKILL_LESSONS.map((l, i) => `
+          <details class="card lesson-card"${i === 0 ? ' open' : ''}>
+            <summary>
+              <div class="lesson-top">
+                <h3>${esc(l.title)}</h3>
+                <span class="lesson-min">${l.minutes} 分钟</span>
+              </div>
+              <p class="lesson-sub">${esc(l.summary)}</p>
+            </summary>
+            <div class="lesson-body">
+              <ul>${l.points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
+              <button class="btn btn-accent btn-sm lesson-go" type="button" ${actionAttrs(l.action)}>${esc(l.action.label)} →</button>
+            </div>
+          </details>
+        `).join('')}
+      </div>
+    `;
+  }
+
   function render() {
     renderTabs();
     if (state.tab === 'theory') renderTheory();
     else if (state.tab === 'ear') renderEar();
+    else if (state.tab === 'skills') renderSkills();
     else renderPractical();
   }
 
